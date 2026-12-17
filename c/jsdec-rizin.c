@@ -210,43 +210,63 @@ RIZIN_NATIVE(graph) {
 /* e: configuration                                                           */
 /* ------------------------------------------------------------------------- */
 
-static const char *config_get_arg(JSContext *ctx, RzCore *core, JSValueConst name) {
+/**
+ * Registers the jsdec options; `jsdec.il` (experimental RzIL decompiler) is
+ * registered only when the caller supports it.
+ */
+static void jsdec_config_register(RzConfig *cfg, bool il) {
+	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly.", false);
+	rz_config_add_bool(cfg, "jsdec.blocks", "if true, shows only scopes blocks.", false);
+	rz_config_add_bool(cfg, "jsdec.casts", "if false, hides all casts in the pseudo code.", false);
+	rz_config_add_bool(cfg, "jsdec.debug", "do not catch exceptions in jsdec.", false);
+	rz_config_add_bool(cfg, "jsdec.highlight", "highlights the current address.", false);
+	rz_config_add_bool(cfg, "jsdec.paddr", "if true, all xrefs uses physical addresses compare.", false);
+	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
+	if (il) {
+		rz_config_add_bool(cfg, "jsdec.il", "experimental: if true, decompiles via RzIL.", false);
+	}
+}
+
+/**
+ * Returns the value of any option as an owned string (NULL when it does not
+ * exist); the options requested by jsdec are not all of the same type, so the
+ * typed getters cannot be used.
+ */
+static char *config_get_arg(JSContext *ctx, RzCore *core, JSValueConst name) {
 	const char *key = JS_ToCString(ctx, name);
 	if (!key) {
 		return NULL;
 	}
-	const char *value = rz_config_get(core->config, key);
+	char *value = rz_config_get_as_string(core->config, key);
 	JS_FreeCString(ctx, key);
-	return rz_str_get(value);
+	return value;
 }
 
 // e <name>; returns the value as a string.
 RIZIN_NATIVE(config_string) {
 	RIZIN_CHECK_ARGC(1);
-	const char *value = config_get_arg(ctx, core, argv[0]);
-	return value ? JS_NewString(ctx, value) : JS_EXCEPTION;
+	char *value = config_get_arg(ctx, core, argv[0]);
+	JSValue result = JS_NewString(ctx, rz_str_get(value));
+	free(value);
+	return result;
 }
 
 // e <name>; true when the value is `true` or `1`.
 RIZIN_NATIVE(config_bool) {
 	RIZIN_CHECK_ARGC(1);
-	const char *value = config_get_arg(ctx, core, argv[0]);
-	if (!value) {
-		return JS_EXCEPTION;
-	}
-	return JS_NewBool(ctx, !strcmp(value, "true") || !strcmp(value, "1"));
+	char *value = config_get_arg(ctx, core, argv[0]);
+	bool result = value && rz_str_is_true(value);
+	free(value);
+	return JS_NewBool(ctx, result);
 }
 
 // e <name>; returns the value as a Number.
 RIZIN_NATIVE(config_int) {
 	RIZIN_CHECK_ARGC(1);
-	const char *key = JS_ToCString(ctx, argv[0]);
-	if (!key) {
-		return JS_EXCEPTION;
-	}
-	ut64 value = rz_config_get_i(core->config, key);
-	JS_FreeCString(ctx, key);
-	return JS_NewInt64(ctx, (int64_t)value);
+	char *value = config_get_arg(ctx, core, argv[0]);
+	ut64 result = value ? rz_num_get(NULL, value) : 0;
+	free(value);
+	return JS_NewInt64(ctx, (int64_t)result);
 }
 
 // e <name>=<value>
@@ -261,7 +281,7 @@ RIZIN_NATIVE(config_set) {
 		JS_FreeCString(ctx, key);
 		return JS_EXCEPTION;
 	}
-	rz_config_set(core->config, key, value);
+	rz_config_set_any(core->config, key, value);
 	JS_FreeCString(ctx, value);
 	JS_FreeCString(ctx, key);
 	return JS_UNDEFINED;
@@ -573,7 +593,7 @@ RIZIN_NATIVE(symbols) {
 		}
 	}
 
-	bool demangle = rz_config_get_b(core->config, "bin.demangle");
+	bool demangle = rz_config_get_bool(core->config, "bin.demangle");
 	st64 index = 0;
 	rz_pvector_foreach (symbols, it) {
 		RzBinSymbol *symbol = *it;
@@ -626,7 +646,7 @@ RIZIN_NATIVE(symbol_at) {
 	if (!found) {
 		return JS_NULL;
 	}
-	char *name = symbol_name(found, rz_config_get_b(core->config, "bin.demangle"));
+	char *name = symbol_name(found, rz_config_get_bool(core->config, "bin.demangle"));
 	JSValue result = JS_NewString(ctx, rz_str_get(name));
 	free(name);
 	return result;
@@ -809,7 +829,7 @@ RIZIN_NATIVE(read_value) {
 	ut8 buffer[8];
 	memset(buffer, 0xff, sizeof(buffer));
 	rz_io_read_at_mapped(core->io, addr, buffer, (size_t)size);
-	bool big_endian = rz_config_get_b(core->config, "cfg.bigendian");
+	bool big_endian = rz_config_get_bool(core->config, "cfg.bigendian");
 	return JS_NewBigUint64(ctx, rz_read_ble(buffer, big_endian, (int)(size * 8)));
 }
 
@@ -868,10 +888,12 @@ static const RizinNativeEntry rizin_natives[] = {
 };
 
 /**
- * Creates the `rizin` global object holding all the native functions.
+ * Creates the `rizin` global object holding all the native functions;
+ * `rizin.il_supported` tells whether the `jsdec.il` option exists.
  */
-static void jsdec_rizin_register(JSContext *ctx, JSValue global) {
+static void jsdec_rizin_register(JSContext *ctx, JSValue global, bool il) {
 	JSValue rizin = JS_NewObject(ctx);
+	JS_SetPropertyStr(ctx, rizin, "il_supported", JS_NewBool(ctx, il));
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(rizin_natives); i++) {
 		const RizinNativeEntry *entry = &rizin_natives[i];
 		JS_SetPropertyStr(ctx, rizin, entry->name, JS_NewCFunction(ctx, entry->func, entry->name, entry->length));
