@@ -270,6 +270,22 @@ class Decompiler {
 		return this.printer.expr(block.term.x);
 	}
 
+	// call argument: constants pointing to strings are printed as strings.
+	argument(x) {
+		if (x.op === 'bitv' && x.bits >= 16 && x.value > 0xffn) {
+			let text = null;
+			try {
+				text = rizin.string_at(x.value);
+			} catch (e) {
+				text = null;
+			}
+			if (text !== null) {
+				return '"' + text + '"';
+			}
+		}
+		return this.printer.expr(x);
+	}
+
 	// negated condition of a conditional block.
 	notCond(node) {
 		const block = this.blocks.get(this.condNodes.get(node) || node);
@@ -313,7 +329,8 @@ class Decompiler {
 				return [ind + '*(' + (s.bits ? uint(s.bits) : 'void') + ' *)' + printer.address(s.key) + ' = ' + printer.expr(s.value) + ';'];
 			case 'call': {
 				const result = this.ssa.callResult(s) ? s.ret + ' = ' : '';
-				return [ind + result + this.callName(s.target) + ' ();'];
+				const name = s.name || this.callName(s.target);
+				return [ind + result + name + ' (' + s.args.map(x => this.argument(x)).join(', ') + ');'];
 			}
 			case 'effect':
 				if (!s.il) {
@@ -480,6 +497,14 @@ export default function main() {
 			console.log('jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
+		const constants = new Map();
+		Fold.setMemory((address, bits) => {
+			const key = address.toString() + ':' + bits;
+			if (!constants.has(key)) {
+				constants.set(key, rizin.il_read_constant(address, bits / 8));
+			}
+			return constants.get(key);
+		});
 		const decompiler = new Decompiler(context, graph);
 		let lines = ['/* jsdec pseudo code output (RzIL, experimental) */'].concat(decompiler.decompile());
 		if (rizin.config_int('scr.color') > 0) {

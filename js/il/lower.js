@@ -7,7 +7,9 @@
  * Statements:
  *   { kind: 'assign', name, x, bits }          name = x
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, args, defs, ret }  [ret =] target ()
+ *   { kind: 'call', target, name, args, sp, stack, defs, ret }
+ *                                              [ret =] target (args...); sp and stack are
+ *                                              set when the arguments are on the stack
  *   { kind: 'effect', il, uses, defs, cond? } any other effect, printed as it is; a branch
  *                                              has its condition in cond
  * Terminators:
@@ -124,6 +126,47 @@ export default class Lowering {
 		this.args = (context.args || []).filter(r => regs.has(r));
 		// registers changed by a call
 		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args))).filter(r => r && regs.has(r));
+		// all the arguments are on the stack (i.e. cdecl)
+		this.stackArgs = !!context.stack_args && regs.has(context.sp);
+		this.sp = context.sp;
+		this.callees = new Map();
+	}
+
+	/**
+	 * What is known about the function at the address (cached): { name, nargs, known, variadic, noreturn } or null.
+	 */
+	callee(address) {
+		if (!this.callees.has(address)) {
+			let info = null;
+			try {
+				info = rizin.il_callee(address);
+			} catch (e) {
+				info = null;
+			}
+			this.callees.set(address, info);
+		}
+		return this.callees.get(address);
+	}
+
+	/**
+	 * Number of register arguments: the known one, otherwise (or for variadic
+	 * functions) the consecutive argument registers set before the call.
+	 */
+	argumentsCount(info) {
+		let set = 0;
+		while (set < this.args.length && this.defined.has(this.args[set])) {
+			set++;
+		}
+		if (!info || info.nargs < 0) {
+			return set;
+		}
+		const count = Math.min(info.nargs, this.args.length);
+		if (!info.known) {
+			// derived from the analysis of the callee: the registers it reads, which
+			// are arguments only when they are set by the caller.
+			return Math.min(count, set);
+		}
+		return info.variadic ? Math.max(count, set) : count;
 	}
 
 	/**
@@ -132,6 +175,8 @@ export default class Lowering {
 	block(block) {
 		this.stmts = [];
 		this.term = null;
+		// variables set in the block since the last call
+		this.defined = new Set();
 		const ops = block.ops;
 		ops.forEach((op, i) => {
 			this.op = op;
@@ -195,13 +240,20 @@ export default class Lowering {
 			target = set ? set.x : target;
 		}
 		target = target ? clone(target) : null;
+		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
+		const known = info && info.nargs >= 0 && !info.variadic ? info.nargs : -1;
 		this.push({
 			kind: 'call',
 			target,
-			args: this.args.map(variable),
+			name: info ? info.name : null,
+			args: this.stackArgs ? [] : this.args.slice(0, this.argumentsCount(info)).map(variable),
+			// stack arguments: found later (see SSA), from the stores relative to sp.
+			sp: this.stackArgs ? variable(this.sp) : null,
+			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
 			defs: this.clobbers.slice(),
 			ret: this.ret,
 		});
+		this.defined.clear();
 	}
 
 	effect(e) {
@@ -219,6 +271,7 @@ export default class Lowering {
 					this.printer.locals.set(e.name, bits);
 				}
 				this.push({ kind: 'assign', name: e.name, x, bits });
+				this.defined.add(e.name);
 				break;
 			}
 			case 'store':

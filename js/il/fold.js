@@ -216,6 +216,13 @@ function distribute(n) {
 	return pure({ op: 'ite', cond, x: t, y: f });
 }
 
+// reader of the constant memory: (address, bits) => BigInt or null
+let memory = null;
+
+function setMemory(reader) {
+	memory = reader;
+}
+
 const PURE_KEYS = ['x', 'y', 'z', 'cond', 'fill', 'key', 'body', 'rmode'];
 const EFFECT_KEYS = ['t', 'f', 'data', 'ctrl'];
 
@@ -332,6 +339,13 @@ function pure(e) {
 				return c.op === 'b0' ? o : pure({ op: 'inv', x: o });
 			}
 			return n;
+		case 'load':
+		case 'loadw': {
+			// loads from constant memory (i.e. literal pools)
+			const bits = n.op === 'load' ? 8 : n.bits;
+			const value = isConst(n.key) && memory && [8, 16, 32, 64].includes(bits) ? memory(n.key.value, bits) : null;
+			return value === null || value === undefined ? n : bitv(value, bits);
+		}
 		case 'let':
 			// let bindings used at most once, or bound to constants/variables, are substituted.
 			if (isConst(x) || isBool(x) || (x && x.op === 'var') || uses(n.body, n.name) <= 1) {
@@ -412,4 +426,4 @@ function effect(e) {
 	return n;
 }
 
-export default { pure, effect, equal };
+export default { pure, effect, equal, setMemory };

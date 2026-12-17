@@ -517,7 +517,7 @@ static void js_il_set_reg_role(JSContext *ctx, RzCore *core, JSValue object, con
 /**
  * Returns null when the architecture has no RzIL, otherwise
  * { pc_bits, big_endian, mem_key_bits, regs: [{ name, bits }], pc, sp, bp, lr,
- *   cc, args: [names], ret }
+ *   cc, args: [names], stack_args, ret }
  */
 RIZIN_NATIVE(il_context) {
 	RIZIN_CHECK_ARGC(0);
@@ -555,6 +555,8 @@ RIZIN_NATIVE(il_context) {
 	if (cc) {
 		js_set_string(ctx, object, "cc", cc);
 		int max = rz_analysis_cc_max_arg(core->analysis, cc);
+		// i.e. cdecl: all the arguments are on the stack.
+		JS_SetPropertyStr(ctx, object, "stack_args", JS_NewBool(ctx, max < 1));
 		for (int i = 0; i < max; i++) {
 			const char *arg = rz_analysis_cc_arg(core->analysis, cc, i);
 			if (!arg) {
@@ -569,4 +571,107 @@ RIZIN_NATIVE(il_context) {
 	}
 	JS_SetPropertyStr(ctx, object, "args", args);
 	return object;
+}
+
+/* ------------------------------------------------------------------------- */
+/* il_callee: what is known about a called function                           */
+/* ------------------------------------------------------------------------- */
+
+// true when the parameter name says that the function takes a format string (printf like).
+static bool callable_is_variadic(const RzCallable *callable) {
+	if (callable->has_unspecified_parameters) {
+		return true;
+	}
+	size_t count = callable->args ? rz_pvector_len(callable->args) : 0;
+	if (count < 1) {
+		return false;
+	}
+	const RzCallableArg *last = rz_pvector_at(callable->args, count - 1);
+	return last && last->name && (!strcmp(last->name, "format") || !strcmp(last->name, "fmt"));
+}
+
+/**
+ * Same as rz_analysis_function_clone_type() in librz/arch/fcn.c, which is not
+ * declared in the public headers: the type of the function from the types database.
+ */
+static RzCallable *callable_from_types(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
+	char *name = rz_analysis_function_name_guess(typedb, fcn->name);
+	if (!name) {
+		name = rz_str_dup(fcn->name);
+	}
+	if (!name) {
+		return NULL;
+	}
+	RzCallable *callable = rz_type_func_get(typedb, name);
+	free(name);
+	return callable ? rz_type_callable_clone(callable) : NULL;
+}
+
+/**
+ * Returns { name, nargs, known, variadic, noreturn } of the function at the
+ * address, or null; nargs is -1 when it is unknown and known is true when the
+ * type comes from the types database (otherwise it is derived from the analysis).
+ */
+RIZIN_NATIVE(il_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+	if (!fcn) {
+		return JS_NULL;
+	}
+	JSValue object = JS_NewObject(ctx);
+	js_set_string(ctx, object, "name", fcn->name);
+	int nargs = -1;
+	bool variadic = false;
+	bool noreturn = fcn->is_noreturn;
+	// the types database is preferred; a type derived from the analysis without
+	// arguments says nothing (i.e. imports), so the count stays unknown.
+	bool known = true;
+	RzCallable *callable = callable_from_types(core->analysis, fcn);
+	if (!callable) {
+		known = false;
+		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	}
+	if (callable) {
+		int count = callable->args ? (int)rz_pvector_len(callable->args) : 0;
+		nargs = known || count > 0 ? count : -1;
+		variadic = callable_is_variadic(callable);
+		noreturn = noreturn || callable->noret;
+		rz_type_callable_free(callable);
+	}
+	JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt32(ctx, nargs));
+	JS_SetPropertyStr(ctx, object, "known", JS_NewBool(ctx, known));
+	JS_SetPropertyStr(ctx, object, "variadic", JS_NewBool(ctx, variadic));
+	JS_SetPropertyStr(ctx, object, "noreturn", JS_NewBool(ctx, noreturn));
+	return object;
+}
+
+/**
+ * Returns the value (BigInt) at the address when its memory is mapped and not
+ * writable (i.e. literal pools, constant data), otherwise null; size is in bytes.
+ */
+RIZIN_NATIVE(il_read_constant) {
+	RIZIN_CHECK_ARGC(2);
+	ut64 addr = 0;
+	ut64 size = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr) || !js_to_ut64(ctx, argv[1], &size)) {
+		return JS_EXCEPTION;
+	} else if (size != 1 && size != 2 && size != 4 && size != 8) {
+		return JS_NULL;
+	}
+	RzIOMap *first = rz_io_map_get(core->io, addr);
+	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);
+	if (!first || first != last || (first->perm & RZ_PERM_W) || !(first->perm & RZ_PERM_R)) {
+		return JS_NULL;
+	}
+	ut8 buffer[8] = { 0 };
+	if (!rz_io_read_at_mapped(core->io, addr, buffer, (size_t)size)) {
+		return JS_NULL;
+	}
+	bool big_endian = rz_config_get_bool(core->config, "cfg.bigendian");
+	return JS_NewBigUint64(ctx, rz_read_ble(buffer, big_endian, (int)(size * 8)));
 }

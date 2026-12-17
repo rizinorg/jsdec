@@ -28,7 +28,7 @@ function roots(s) {
 		case 'store':
 			return [[s, 'key'], [s, 'value']];
 		case 'call':
-			return [[s, 'target']].concat(s.args.map((_, i) => [s.args, i]));
+			return [[s, 'target']].concat(s.args.map((_, i) => [s.args, i]), s.sp ? [[s, 'sp']] : []);
 		case 'effect':
 			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
 		case 'switch':
@@ -57,9 +57,6 @@ function canReceive(s, name, ver) {
 		return false;
 	} else if (s.kind === 'effect') {
 		return !!s.cond && !used(s.uses);
-	} else if (s.kind === 'call') {
-		// the call arguments are not printed (yet), so they keep their assignments.
-		return !used(s.args);
 	}
 	return true;
 }
@@ -174,6 +171,8 @@ export default class SSA {
 		this.defs = new Map();
 		// stack and frame pointers: their memory is not the one of constant addresses.
 		this.stack = new Set([context.sp, context.bp].filter(x => !!x));
+		// size of a stack slot in bytes
+		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
 	}
 
 	/**
@@ -220,6 +219,14 @@ export default class SSA {
 		this.placePhis();
 		this.rename();
 		this.deadCode();
+		this.simplify();
+		if (this.stackArguments()) {
+			this.simplify();
+		}
+		this.used = this.uses();
+	}
+
+	simplify() {
 		for (let i = 0; i < 16; i++) {
 			const changed = this.inline();
 			// the inlining can leave unused definitions, which can block the next inlining.
@@ -228,7 +235,70 @@ export default class SSA {
 				break;
 			}
 		}
-		this.used = this.uses();
+	}
+
+	/**
+	 * Stack arguments (i.e. cdecl): the stores at sp, sp + slot, ... before a
+	 * call become its arguments. Returns true when something changed.
+	 */
+	stackArguments() {
+		const slot = BigInt(Math.max(this.slot, 1));
+		let changed = false;
+		for (const a of this.rpo) {
+			const stmts = this.blocks.get(a).stmts;
+			for (let c = 0; c < stmts.length; c++) {
+				const call = stmts[c];
+				if (call.kind !== 'call' || !call.sp) {
+					continue;
+				}
+				const sp = decompose(call.sp);
+				// latest store of each slot before the call
+				const found = new Map();
+				for (let k = c - 1; k >= 0; k--) {
+					const s = stmts[k];
+					if (s.kind === 'call' || s.kind === 'effect') {
+						break;
+					}
+					if (s.kind !== 'store') {
+						continue;
+					}
+					const d = decompose(s.key);
+					const delta = d.offset - sp.offset;
+					const sameBase = (!d.base && !sp.base) || (d.base && sp.base && Fold.equal(d.base, sp.base));
+					if (!sameBase || delta < 0n || delta % slot !== 0n) {
+						continue;
+					}
+					const index = Number(delta / slot);
+					if (index < 16 && !found.has(index)) {
+						found.set(index, k);
+					}
+				}
+				let count = call.stack.count;
+				if (count < 0) {
+					count = 0;
+					while (found.has(count)) {
+						count++;
+					}
+					count = Math.max(count, call.stack.min);
+				}
+				const args = [];
+				const removed = [];
+				for (let index = 0; index < count; index++) {
+					const k = found.get(index);
+					if (k === undefined || !this.safe(stmts, k, c, stmts[k].value)) {
+						break;
+					}
+					args.push(stmts[k].value);
+					removed.push(stmts[k]);
+				}
+				call.args = args;
+				call.sp = null;
+				removed.forEach(s => stmts.splice(stmts.indexOf(s), 1));
+				c -= removed.length;
+				changed = true;
+			}
+		}
+		return changed;
 	}
 
 	/**
