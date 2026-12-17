@@ -46,7 +46,7 @@ jobs:
         run: |
           pip install ninja meson PyYAML
           choco install pkgconfiglite
-          choco install zip
+          choco install unzip
       - name: Fetch & build rizin
         shell: bash
         run: |
