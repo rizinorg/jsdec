@@ -1,8 +1,7 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import JSONex from './JSONex.js';
-import Long from './long.js';
 import Anno from './annotation.js';
 import ColorsAnsi from './colors/ansi.js';
 import ColorsInvalid from './colors/invalid.js';
@@ -10,13 +9,9 @@ import ColorsInvalid from './colors/invalid.js';
 function initializeColors() {
     const config = {};
     if (rizin) {
-        const raw = rizin.command("ecj");
-        const colors = JSON.parse(raw || "{}");
-        if (colors && typeof colors === 'object' && !Array.isArray(colors)) {
-            Object.keys(colors).forEach(function(key) {
-                config[key] = colors[key];
-            });
-        }
+        ['call', 'num', 'comment', 'flag', 'func_var_type', 'cjmp', 'flow', 'usrcmt'].forEach(function(key) {
+            config[key] = rizin.color(key);
+        });
     }
     return {
         "callname": config['call'] || 'gray',
@@ -160,7 +155,7 @@ var _flush_output = function(lines, errors, log) {
         var prefix = Global().evars.extra.allfunctions ? "// " : "";
         if (lines && lines.length > 0) {
             for (var i = 0; i < lines.length; i++) {
-                if (Global().evars.extra.highlights && Global().evars.extra.offset.eq(lines[i].offset || Long.ZERO)) {
+                if (Global().evars.extra.highlights && Global().evars.extra.offset == (lines[i].offset || 0n)) {
                     console.log('\u001b[7m' + lines[i].str + '\u001b[49m\u001b[0m');
                 } else {
                     console.log(lines[i].str);

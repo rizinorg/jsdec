@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Long from './long.js';
+import Int64 from './int64.js';
 
 var json_parse = function(options) {
 	"use strict";
@@ -80,7 +80,7 @@ var json_parse = function(options) {
 			} else {
 				if (string.indexOf('.') < 0) {
 					try {
-						return Long.from(string, true);
+						return Int64.from(string, true);
 					} catch (e) {
 						console.log(e.message);
 						console.log(e.stack);
@@ -292,8 +292,6 @@ function _iterate_value(variable, pad, depth, used) {
 		}
 		return str;
 	} else if (["number", "bigint"].indexOf(typeof variable) >= 0) {
-		return variable.toString(10);
-	} else if (Long.isLong(variable)) {
 		return variable.toString(10);
 	} else if (typeof variable == "function") {
 		return null;

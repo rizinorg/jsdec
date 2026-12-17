@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Base from '../core/base.js';
@@ -454,7 +454,7 @@ var _wasm_arch = {
             return Base.nop();
         },
         end: function(instr, context, instructions) {
-            if (instr.jump && instr.jump.lte(instr.location)) {
+            if (instr.jump && instr.jump <= instr.location) {
                 _set_instruction_conditional(instr, context);
             } else {
                 var curidx = instructions.indexOf(instr);

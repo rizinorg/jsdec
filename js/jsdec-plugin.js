@@ -1,11 +1,10 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-FileCopyrightText: 2017-2018 pancake <pancake@nopcode.org>
 // SPDX-License-Identifier: BSD-3-Clause
 
 
 import libdec from './libdec/libdec.js';
 import rzutil from './libdec/rzutil.js';
-import rzpipe from './libdec/rzpipe.js';
 import Warning from './libdec/warning.js';
 import Printer from './libdec/printer.js';
 
@@ -23,10 +22,10 @@ Shared.warning = Warning;
 
 function decompile_offset(architecture, fcnname) {
 	var data = new rzutil.data();
-	Shared.argdb = data.argdb;
+	Shared.argdb = data.signatures;
 	// af seems to break renaming.
 	/* asm.pseudo breaks things.. */
-	if (data.graph && data.graph.length > 0) {
+	if (data.graph && data.graph.blocks.length > 0) {
 		var p = new libdec.core.session(data, architecture);
 		var arch_context = architecture.context(data);
 		libdec.core.analysis.pre(p, architecture, arch_context);
@@ -59,19 +58,19 @@ function main() {
 
 		if (architecture) {
 			Shared.context = new libdec.context();
-			var current = rzpipe.long('s');
+			var current = rizin.offset();
 			if (Shared.evars.extra.allfunctions) {
-				var functions = rzpipe.json('aflj');
+				var functions = rizin.functions();
 				functions.forEach(function(x) {
 					if (x.name.startsWith('sym.imp.') || x.name.startsWith('loc.imp.')) {
 						return;
 					}
-					rzpipe.string('s 0x' + x.offset.toString(16));
+					rizin.seek(x.offset);
 					Shared.context.printLine("", x.offset);
 					Shared.context.printLine(Shared.printer.theme.comment('/* name: ' + x.name + ' @ 0x' + x.offset.toString(16) + ' */'), x.offset);
 					decompile_offset(architecture, x.name);
 				});
-				rzpipe.string('s 0x' + current.toString(16));
+				rizin.seek(current);
 				var o = Shared.context;
 				Shared.context = new libdec.context();
 				Shared.context.macros = o.macros;

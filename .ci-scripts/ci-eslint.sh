@@ -5,4 +5,4 @@ set -e
 npm install --save-dev eslint
 
 ## NPM test
-find ./js -type f -name "*.js" | xargs node_modules/.bin/eslint --stats -c ./.eslint.config.js
+find ./js -type f -name "*.js" | xargs node_modules/.bin/eslint --stats -c ./eslint.config.js

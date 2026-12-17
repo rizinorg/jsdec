@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import _call_common from '../db/macros.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 /**
  * Types size
@@ -120,10 +120,7 @@ const _find = {
 			var db = Global().argdb;
 			for (var k in db) {
 				if (_replace.call(db[k].name.replace(/^_+/, '')) == name) {
-					if (db[k].count) {
-						return parseInt(db[k].count.toString());
-					}
-					return db[k].args.length;
+					return db[k].nargs;
 				}
 			}
 		}
@@ -201,7 +198,7 @@ const _replace = {
 const _tryas = {
 	int: function(x) {
 		try {
-			return Long.from(x.trim(), false, (x.trim().indexOf('0x') == 0 ? 16 : 10));
+			return Int64.from(x.trim(), false, (x.trim().indexOf('0x') == 0 ? 16 : 10));
 		} catch (e) {}
 		return x;
 	}

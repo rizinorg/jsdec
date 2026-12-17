@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023-2024 Giovanni Dante Grazioli <deroad@libero.it>
+# SPDX-FileCopyrightText: 2023-2024 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 # SPDX-License-Identifier: BSD-3-Clause
 
 project('jsdec', 'c', meson_version: '>=0.56.0',
@@ -15,7 +15,6 @@ jsdec_incs = ['.', 'c', 'include']
 jsdec_c_args = []
 jsdec_src = [
     'c' / 'jsdec.c',
-    'c' / 'base64.c',
 ]
 
 libquickjs_proj = subproject('libquickjs', default_options: ['default_library=static'])

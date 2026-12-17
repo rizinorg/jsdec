@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 var __colors = {
@@ -27,8 +27,9 @@ var Color = function(name) {
 		};
 		return that;
 	})();
-	if (name['rgb']) {
-		var rgb = name['rgb'];
+	if (Array.isArray(name)) {
+		// [r, g, b] from rizin.color()
+		var rgb = name;
 		const str = '38;2;' + rgbnum(rgb, 0) + ';' + rgbnum(rgb, 1) + ';' + rgbnum(rgb, 2);
 		fn.open = '\u001b[' + str + 'm';
 		fn.close = '\u001b[39m';

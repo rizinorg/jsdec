@@ -1,9 +1,8 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Condition from './condition.js';
 import Extra from './extra.js';
-import Long from '../long.js';
 
 var _printable = function(instr) {
 	return instr.valid && instr.code && instr.code.toString().length > 0;
@@ -20,7 +19,7 @@ var _asm_rizin_view = function(instr, ascodeline) {
 	}
 	if (instr.code && instr.code.composed) {
 		if (instr.cond && instr.jump) {
-			s += (instr.jump.gt(instr.location) ? "if" : "while") + " (" + _conditional(instr.cond) + ") {\n";
+			s += (instr.jump > instr.location ? "if" : "while") + " (" + _conditional(instr.cond) + ") {\n";
 		}
 		for (var i = 0; i < instr.code.composed.length; i++) {
 			s += instr.code.composed[i] + '\n';
@@ -89,11 +88,10 @@ var _instruction = function(data, arch, marker) {
 	this.code = null;
 	this.marker = marker;
 	this.valid = true;
-	this.jump = data.jump ? Long.from(data.jump, true) : null;
-	this.type = data.type;
-	this.pointer = (data.ptr && Long.ZERO.lt(data.ptr)) ? data.ptr : null;
-	this.location = Long.from(data.offset, true);
-	this.assembly = data.disasm || data.opcode;
+	this.jump = data.jump || null;
+	this.pointer = data.ptr || null;
+	this.location = data.offset;
+	this.assembly = data.disasm;
 	this.simplified = data.opcode;
 	this.cpp_type = this.assembly.match(/(class|method|struct)\s[\w:]+(<[\w:<, >]+>)?\s+/);
 	if (this.cpp_type) {
@@ -108,7 +106,6 @@ var _instruction = function(data, arch, marker) {
 	this.cond = null;
 	this.customflow = null;
 	this.xrefs = data.xrefs ? data.xrefs.slice() : [];
-	this.refs = data.refs ? data.refs.slice() : [];
 	this.comments = data.comment ? [data.comment] : [];
 	if (Global().evars.honor.xrefs) {
 		for (var i = 0; i < this.xrefs.length; i++) {
@@ -168,9 +165,9 @@ _instruction.swap = function(instructions, index_a, index_b) {
 	b.location = a_loc;
 
 
-	if (a.jump && b.location.eq(a.jump)) {
+	if (a.jump && b.location == a.jump) {
 		a.jump = a.location;
-	} else if (b.jump && a.location.eq(b.jump)) {
+	} else if (b.jump && a.location == b.jump) {
 		b.jump = b.location;
 	}
 };

@@ -1,13 +1,13 @@
-// SPDX-FileCopyrightText: 2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2023-2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Long from './long.js';
 import JSONex from './JSONex.js';
+import Int64 from './int64.js';
 
-function _new_evars(issue) {
+function _new_evars(data) {
     let evars = {};
-    evars.arch = issue.arch;
-    evars.archbits = issue.bits;
+    evars.arch = data.arch;
+    evars.archbits = data.bits;
     evars.honor = {
         assembly: true,
         blocks: false,
@@ -24,56 +24,53 @@ function _new_evars(issue) {
         debug: true,
         file: 'testsuite',
         highlights: false,
-        offset: Long.UZERO,
-        slow: true,
+        offset: 0n,
         theme: 'default',
         annotation: false,
     };
     return evars;
 }
 
-// old graph has base64 encoded comments.
-function _fixup_old_graph(graph) {
-    graph[0].blocks.forEach((block) => {
-        block.ops.forEach((instr) => {
-            instr.comment = instr.comment ? atob(instr.comment) : undefined;
-        });
-    });
-    return graph;
+// JSONex decodes every integer as an unsigned BigInt.
+function _number(value) {
+    return Number(Int64.s64(value));
 }
 
+/**
+ * Converts the json generated via `pddi` to the same layout and types
+ * returned by the rizin native functions (see c/jsdec-rizin.c).
+ */
 function _new_data(issue) {
     if (!issue.arch) {
         throw new Error('missing architecture in JSON.');
+    } else if (!issue.graph) {
+        throw new Error('missing graph in JSON.');
     }
-    let bits = issue.archbits || issue.bits || 32;
-    if (bits) {
-        // if bits is in the issue then it has been decoded as a Long object.
-        // to override this is required to be converted to just an integer.
-        bits = parseInt(bits.toString());
-    }
-    var testdata = {
+    return {
         arch: issue.arch,
-        bits: bits,
-        graph: issue.agj ? _fixup_old_graph(issue.agj) : (issue.graph || []),
-        xrefs: {
-            symbols: issue.isj || [],
-            strings: issue.Csj || issue.izj || [],
-            functions: issue.aflj || [],
-            classes: issue.icj || [],
-            arguments: issue.afvj || {
-                "stack": [],
-                "reg": []
+        bits: issue.bits ? _number(issue.bits) : 32,
+        graph: issue.graph,
+        symbols: issue.symbols || [],
+        strings: issue.strings || [],
+        classes: issue.classes || [],
+        variables: (issue.variables || []).map(function(x) {
+            if (x.stack !== undefined) {
+                x.stack = _number(x.stack);
             }
-        },
-        argdb: issue.afcfj
+            return x;
+        }),
+        signatures: (issue.signatures || []).map(function(x) {
+            x.nargs = _number(x.nargs);
+            return x;
+        }),
+        functions: (issue.functions || []).map(function(x) {
+            x.nargs = _number(x.nargs);
+            return x;
+        }),
     };
-    testdata.xrefs.arguments.stack = testdata.xrefs.arguments.stack || [];
-    testdata.xrefs.arguments.reg = testdata.xrefs.arguments.reg || [];
-    return testdata;
 }
 
-export default function(filename) {
+export default function() {
     const issue = JSONex.parse(unit.raw);
     this.data = _new_data(issue);
     this.evars = _new_evars(this.data);

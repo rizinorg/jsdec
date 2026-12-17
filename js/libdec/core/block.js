@@ -1,16 +1,16 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 var Bounds = function(low, hi) {
 	this.low = low;
 	this.hi = hi;
 	this.gt = function(bound) {
-		return this.low.gt(bound.low);
+		return this.low > bound.low;
 	};
 	this.isInside = function(addr) {
-		return addr ? (addr.gte(this.low) && addr.lte(this.hi)) : false;
+		return addr ? (addr >= this.low && addr <= this.hi) : false;
 	};
 	this.isOutside = function(addr) {
 		return !this.isInside(addr);
@@ -18,19 +18,19 @@ var Bounds = function(low, hi) {
 };
 
 Bounds.invalid = function() {
-	return new Bounds(Long.MAX_U64_VALUE, Long.MAX_U64_VALUE);
+	return new Bounds(Int64.UT64_MAX, Int64.UT64_MAX);
 };
 
 var _sort_extra = function(a, b) {
-	if (a.address.eq(b.address)) {
+	if (a.address == b.address) {
 		return 0;
 	}
-	return a.address.gt(b.address) ? 1 : -1;
+	return a.address > b.address ? 1 : -1;
 };
 
 var _fill_splitted_extra = function(oldblock, newblock, name) {
 	var e = oldblock[name][oldblock[name].length - 1];
-	while (e && e.address.gte(newblock.bounds.low)) {
+	while (e && e.address >= newblock.bounds.low) {
 		newblock[name].push(oldblock[name].pop());
 		e = oldblock[name][oldblock[name].length - 1];
 	}
@@ -108,12 +108,12 @@ export default function _block(bounds) {
 		var t = 0;
 		var i;
 		for (i = 0; i < this.instructions.length; i++) {
-			while (this.extraHead[h] && this.extraHead[h].address.lte(this.instructions[i].location)) {
+			while (this.extraHead[h] && this.extraHead[h].address <= this.instructions[i].location) {
 				this.extraHead[h].print();
 				h++;
 			}
 			this.instructions[i].print();
-			while (this.extraTail[t] && this.extraTail[t].address.eq(this.instructions[i].location)) {
+			while (this.extraTail[t] && this.extraTail[t].address == this.instructions[i].location) {
 				this.extraTail[t].print();
 				t++;
 			}

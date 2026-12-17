@@ -1,13 +1,13 @@
-// SPDX-FileCopyrightText: 2019-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2019-2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * Expects the icj json as input.
+ * Expects the rizin.classes() data as input ({ name, offset }).
  */
-export default function(icj) {
+export default function(classes) {
 	var data = {};
-	icj.forEach(function(x) {
-		data[x.addr.toString()] = x.classname;
+	classes.forEach(function(x) {
+		data[x.offset.toString()] = x.name;
 	});
 	this.data = data;
 	this.search = function(address) {

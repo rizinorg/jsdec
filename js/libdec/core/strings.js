@@ -1,28 +1,23 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import rzpipe from '../rzpipe.js';
 import Utils from './utils.js';
 
 var _compare = function(a, b) {
-    if (a.eq(b.location)) {
+    if (a == b.location) {
         return 0;
-    } else if (a.lt(b.location)) {
+    } else if (a < b.location) {
         return 1;
     }
     return -1;
 };
 
 var _str_compare_location = function(a, b) {
-    return a.location.lt(b.location) ? -1 : (a.location.eq(b.location) ? 0 : 1);
+    return a.location < b.location ? -1 : (a.location == b.location ? 0 : 1);
 };
 
 var _str_compare_size = function(a, b) {
     return a.value < b.value ? -1 : (a.value == b.value ? 0 : 1);
-};
-
-var _sanitize = function(x) {
-    return x.paddr || x.vaddr || x.offset;
 };
 
 var _flag_filter = function(x) {
@@ -41,23 +36,20 @@ var _flag_filter = function(x) {
 };
 
 /*
- * Expects the Csj json as input.
+ * Expects the rizin.strings() data as input ({ offset, value }); when running
+ * within rizin the strings are requested via rizin.string_at(address).
  */
-export default function(Csj, sort_by_size) {
-    this.data = Csj.filter(_sanitize).map(function(x) {
+export default function(strings, sort_by_size) {
+    this.data = strings.map(function(x) {
         return {
-            location: Global().evars.honor.paddr ? x.paddr : x.vaddr || x.offset,
-            value: atob(x.string || x.name).replace(/\\\\/g, '\\')
+            location: x.offset,
+            value: x.value
         };
     }).sort(sort_by_size ? _str_compare_size : _str_compare_location);
     this.search = function(address) {
         if (address) {
-            if (!Global().evars.extra.slow) {
-                var x = rzpipe.string('Cs.q @ 0x' + address.toString(16));
-                if (x) {
-                    x = x.substr(1);
-                    return x.substr(0, x.length - 1);
-                }
+            if (rizin) {
+                return rizin.string_at(address);
             }
             var r = Utils.search(address, this.data, _compare);
             return r ? r.value : null;
@@ -66,13 +58,9 @@ export default function(Csj, sort_by_size) {
     };
     this.search_by_flag = function(flag) {
         if (flag && flag.startsWith('str.')) {
-            if (!Global().evars.extra.slow) {
-                var address = rzpipe.string('s @ ' + flag);
-                var x = rzpipe.string('Cs.q @ ' + address.toString(16));
-                if (x) {
-                    x = x.substr(1);
-                    return x.substr(0, x.length - 1);
-                }
+            if (rizin) {
+                var address = rizin.flag_offset(flag);
+                return address !== null ? rizin.string_at(address) : null;
             }
             for (var i = 0; i < this.data.length; i++) {
                 var elem = 'str.' + this.data[i].value.split('').map(_flag_filter).join('').trim();

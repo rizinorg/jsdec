@@ -1,10 +1,10 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Instruction from '../core/instruction.js';
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 var _call_fix_name = function(name) {
 	if (typeof name != 'string') {
@@ -77,12 +77,12 @@ var sethi32 = function(instr, start, instructions) {
 	];
 	var address = [
 		function(e, addr) {
-			var v = Long.from(parseInt(e.opd[0]).toString(16), false, 16);
-			return v.shl(10);
+			var v = Int64.from(parseInt(e.opd[0]).toString(16), false, 16);
+			return Int64.s64(v << 10n);
 		},
 		function(e, addr) {
-			var n = Long.from(parseInt(e.opd[1]).toString(16), false, 16);
-			return addr[e.mnem](n);
+			var n = Int64.from(parseInt(e.opd[1]).toString(16), false, 16);
+			return Int64.op(e.mnem, addr, n, false);
 		},
 	];
 	var step = 0;
@@ -96,7 +96,7 @@ var sethi32 = function(instr, start, instructions) {
 		step++;
 		instructions[i].code = Base.nop();
 	}
-	if (addr) {
+	if (addr !== null) {
 		--i;
 		addr = '0x' + addr.toString(16);
 		instr.code = Base.assign(instr.parsed.opd[1], addr.replace(/0x-/, '-0x'));
@@ -269,8 +269,8 @@ export default {
 			return Base.nop();
 		},
 		sethi: function(instr, context, instructions) {
-			var v = Long.from(parseInt(instr.parsed.opd[0]).toString(16), true, 16);
-			return Base.assign(instr.parsed.opd[1], '0x' + v.shl(10).toString(16));
+			var v = Int64.from(parseInt(instr.parsed.opd[0]).toString(16), true, 16);
+			return Base.assign(instr.parsed.opd[1], '0x' + Int64.u64(v << 10n).toString(16));
 		},
 		sll: function(instr, context, instructions) {
 			return Base.shift_left(instr.parsed.opd[2], instr.parsed.opd[0], instr.parsed.opd[1]);

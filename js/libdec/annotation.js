@@ -1,11 +1,10 @@
-// SPDX-FileCopyrightText: 2020-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2020-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import rzutil from './rzutil.js';
 import Strings from './core/strings.js';
 import Functions from './core/functions.js';
 import Extra from './core/extra.js';
-import Long from './long.js';
+import Int64 from './int64.js';
 
 const _re_keywords = /\bif\b|\belse\b|\bwhile\b|\bfor\b|\bdo\b|\breturn\b|\bthrow\b|\bnew\b|\b__asm\b/g;
 const _re_types = /\b[ui]+nt[123468]+_t\b|\bvoid\b|\bconst\b|\bsizeof\b|\bfloat\b|\bdouble\b|\bchar\b|\bwchar_t\b|\bextern\b|\bstruct\b|\bsize_t\b|\btime_t\b|\bboolean\b/g;
@@ -56,19 +55,19 @@ function _match_annotation(regex, line, callback) {
 
 export default {
     context: function() {
-        var data = new rzutil.data(false);
+        var arch = rizin.config_string('asm.arch');
         return {
             comment: false,
-            arch: data.arch,
-            strings: new Strings(data.xrefs.strings, true).data,
-            functions: new Functions(data.xrefs.functions, true).data.map(function(x) {
+            arch: arch,
+            strings: new Strings(rizin.strings(), true).data,
+            functions: new Functions(rizin.functions(), true).data.map(function(x) {
                 return {
                     location: x.offset,
                     value: Extra.replace.call(x.name),
                     name: x.name
                 };
             }),
-            variables: data.arch == "dalvik" ? [] : Array.prototype.concat(data.xrefs.arguments.stack, data.xrefs.arguments.reg)
+            variables: arch == "dalvik" ? [] : rizin.variables()
         };
     },
     parse: function(current, line, context) {
@@ -145,7 +144,7 @@ export default {
             }
             pos = line.str.search(new RegExp('\\b' + it.name + '\\b'));
             if (pos >= 0 && !(pos >= string_beg && pos <= string_end)) {
-                var type = (it.kind === 'arg' || it.kind === 'reg') ? "function_parameter" : "local_variable";
+                var type = it.arg ? "function_parameter" : "local_variable";
                 a.push(new Annotation(current + pos, it.name.length, it.name, line.offset, type, null));
                 a.push(new Annotation(current + pos, it.name.length, it.name, null, "syntax_highlight", type));
             }
@@ -167,7 +166,7 @@ export default {
                 pos = old + line.str.substr(old, ll).search(/\b0\b/);
             }
             if (pos >= 0 && !(pos >= string_beg && pos <= string_end)) {
-                var location = Long.from(match);
+                var location = Int64.from(match, false);
                 a.push(new Annotation(current + pos, match.length, match, location, "constant_variable", null));
                 a.push(new Annotation(current + pos, match.length, match, null, "syntax_highlight", "constant_variable"));
             }

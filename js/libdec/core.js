@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Base from './core/base.js';
@@ -139,15 +139,15 @@ var _print = function(session) {
 var _session = function(data, arch) {
     this.blocks = [new Block()];
     var instructions = [];
-    var symbols = new Symbols(data.xrefs.symbols);
-    var strings = new Strings(data.xrefs.strings);
-    var classes = new Classes(data.xrefs.classes);
-    var functions = new Functions(data.xrefs.functions);
+    var symbols = new Symbols(data.symbols);
+    var strings = new Strings(data.strings);
+    var classes = new Classes(data.classes);
+    var functions = new Functions(data.functions);
     var max_length = 0;
     var max_address = 8;
     Global().xrefs = new XRefs(strings, symbols, classes);
-    for (var i = 0; i < data.graph[0].blocks.length; i++) {
-        var block = data.graph[0].blocks[i];
+    for (var i = 0; i < data.graph.blocks.length; i++) {
+        var block = data.graph.blocks[i];
         // This is hacky but it is required by wasm..
         if (data.arch == 'wasm') {
             var last = block.ops[block.ops.length - 1];
@@ -155,9 +155,7 @@ var _session = function(data, arch) {
                 last.jump = block.jump;
             }
         }
-        instructions = instructions.concat(block.ops.filter(function(b) {
-            return b.opcode != null;
-        }).map(function(b) {
+        instructions = instructions.concat(block.ops.map(function(b) {
             if (max_length < b.opcode.length) {
                 max_length = b.opcode.length;
             }
@@ -172,19 +170,13 @@ var _session = function(data, arch) {
             return ins;
         }));
     }
-    this.routine_name = data.graph[0].name;
+    this.routine_name = data.graph.name;
     if (max_length < this.routine_name.length) {
         max_length = this.routine_name.length;
     }
     Global().context.identAsmSet(max_address + (max_length < this.routine_name.length ? this.routine_name.length : max_length));
-    this.instructions = instructions.filter(function(op, p, ops) {
-        for (var i = p - 1; i >= 0; i--) {
-            if (ops[i].location.eq(op.location)) {
-                return false;
-            }
-        }
-        return true;
-    });
+    // rizin.graph() returns the instructions sorted by address and without duplicates.
+    this.instructions = instructions;
     this.ascomment = function() {
         for (var i = 0; i < this.blocks.length; i++) {
             this.blocks[i].ascomment();
