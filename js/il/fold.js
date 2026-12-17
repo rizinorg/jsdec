@@ -61,11 +61,87 @@ const BINARY = {
 	logxor: (x, y) => x ^ y,
 };
 
+/*
+ * ult and slt are not RzIL ops: they are added by the condition recovery
+ * (x < y unsigned and signed).
+ */
 const COMPARE = {
 	eq: (x, y) => x === y,
 	ule: (x, y) => x <= y,
 	sle: (x, y, bits) => signed(x, bits) <= signed(y, bits),
+	ult: (x, y) => x < y,
+	slt: (x, y, bits) => signed(x, bits) < signed(y, bits),
 };
+
+// !(a <= b) => b < a, !(a < b) => b <= a
+const NEGATED = { ule: 'ult', ult: 'ule', sle: 'slt', slt: 'sle' };
+
+// a == b or b == a
+function sameEq(e, a, b) {
+	return e && e.op === 'eq' && ((equal(e.x, a) && equal(e.y, b)) || (equal(e.x, b) && equal(e.y, a)));
+}
+
+/**
+ * Combines comparisons of the same operands:
+ *   a <= b && a != b => a < b
+ *   a < b || a == b  => a <= b
+ */
+function combine(n) {
+	const mapped = combineCompare({ op: n.op, x: asCompare(n.x), y: asCompare(n.y) });
+	return mapped || combineCompare(n);
+}
+
+// msb (x) => x <s 0, x == 0 (is_zero), when the width of x is known.
+function asCompare(e) {
+	if (!e) {
+		return e;
+	}
+	if (e.op === 'inv') {
+		const inner = asCompare(e.x);
+		return inner === e.x ? e : pure({ op: 'inv', x: inner });
+	}
+	const bits = e.x ? width(e.x) : undefined;
+	if (!bits || isConst(e.x)) {
+		return e;
+	}
+	if (e.op === 'msb') {
+		return { op: 'slt', x: e.x, y: bitv(0n, bits) };
+	} else if (e.op === 'is_zero') {
+		return { op: 'eq', x: e.x, y: bitv(0n, bits) };
+	}
+	return e;
+}
+
+function combineCompare(n) {
+	const [x, y] = [n.x, n.y];
+	for (const [cmp, other] of [[x, y], [y, x]]) {
+		if (!cmp || !other) {
+			continue;
+		}
+		if (n.op === 'and' && (cmp.op === 'ule' || cmp.op === 'sle') && other.op === 'inv' && sameEq(other.x, cmp.x, cmp.y)) {
+			return { op: cmp.op === 'ule' ? 'ult' : 'slt', x: cmp.x, y: cmp.y, mirror: cmp.mirror };
+		}
+		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && sameEq(other, cmp.x, cmp.y)) {
+			return { op: cmp.op === 'ult' ? 'ule' : 'sle', x: cmp.x, y: cmp.y, mirror: cmp.mirror };
+		}
+	}
+	return null;
+}
+
+// x ^ (y ^ x) => y, also for xor of booleans.
+function cancel(n) {
+	const xor = n.op;
+	for (const [a, b] of [[n.x, n.y], [n.y, n.x]]) {
+		if (b && b.op === xor) {
+			if (equal(a, b.x)) {
+				return b.y;
+			} else if (equal(a, b.y)) {
+				return b.x;
+			}
+		}
+	}
+	return null;
+}
 
 // number of uses of a let bound variable.
 function uses(e, name) {
@@ -103,7 +179,7 @@ function bind(e, name, value) {
 }
 
 // ops which always produce a boolean
-const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'msb', 'lsb', 'is_zero', 'ite']);
+const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero', 'ite']);
 
 const isValue = e => isConst(e) || isBool(e);
 // a constant or an ite tree of constants.
@@ -224,20 +300,33 @@ function pure(e) {
 			if (x && x.op === 'inv') {
 				return x.x;
 			}
+			if (x && NEGATED[x.op]) {
+				// mirrored: printed with the original order of the operands (x > y).
+				return { op: NEGATED[x.op], x: x.y, y: x.x, mirror: !x.mirror };
+			}
 			return isBool(x) ? bool(x.op === 'b0') : n;
 		case 'and':
+			if (combine(n)) {
+				return pure(combine(n));
+			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b1' ? o : c;
 			}
 			return n;
 		case 'or':
+			if (combine(n)) {
+				return pure(combine(n));
+			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b0' ? o : c;
 			}
 			return n;
 		case 'xor':
+			if (cancel(n)) {
+				return cancel(n);
+			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b0' ? o : pure({ op: 'inv', x: o });

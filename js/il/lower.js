@@ -8,10 +8,11 @@
  *   { kind: 'assign', name, x, bits }          name = x
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
  *   { kind: 'call', target, args, defs, ret }  [ret =] target ()
- *   { kind: 'effect', il, uses, defs }         any other effect, printed as it is
+ *   { kind: 'effect', il, uses, defs, cond? } any other effect, printed as it is; a branch
+ *                                              has its condition in cond
  * Terminators:
  *   { kind: 'cond', x }                        conditional block (x true => jump)
- *   { kind: 'switch', x, cases }
+ *   { kind: 'switch', x, cases, guard? }    guard: bounds check, the default case falls through
  *   { kind: 'goto', x }                        indirect jump
  *   { kind: 'return', x }                      x is the return register (or null)
  *   { kind: 'tail', target }                   jump to another function
@@ -94,6 +95,21 @@ function findJump(e) {
 	return null;
 }
 
+// replaces the variables (not let bound) with the given values.
+function replaceVars(e, values) {
+	if (!e || typeof e !== 'object' || !values.size) {
+		return e;
+	}
+	if (isVar(e)) {
+		return values.has(e.name) ? clone(values.get(e.name)) : e;
+	}
+	const n = Array.isArray(e) ? [] : {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : replaceVars(e[k], values);
+	});
+	return n;
+}
+
 const variable = name => ({ op: 'var', name, kind: 'global' });
 
 export default class Lowering {
@@ -138,6 +154,10 @@ export default class Lowering {
 			}
 			list.forEach(e => this.effect(e));
 		});
+		if (block.switchGuard) {
+			const guard = block.switchGuard;
+			this.term = { kind: 'switch', x: clone(guard.dst), guard: clone(guard.cond), cases: block.cases, op: ops[ops.length - 1] };
+		}
 		if (block.conditional) {
 			let x = block.cond ? clone(block.cond) : null;
 			if (x && block.negated) {
@@ -241,6 +261,7 @@ export default class Lowering {
 	 * assignments matters.
 	 */
 	branchValues(e) {
+		// the values set by one side; the later sets see the earlier ones (sequential composition).
 		const side = x => {
 			const values = new Map();
 			for (const s of flatten(x)) {
@@ -251,13 +272,11 @@ export default class Lowering {
 				if (!inner) {
 					return null;
 				}
+				const composed = new Map();
 				for (const [name, value] of inner) {
-					if (values.has(name)) {
-						// set twice in the same branch.
-						return null;
-					}
-					values.set(name, value);
+					composed.set(name, replaceVars(value, values));
 				}
+				composed.forEach((value, name) => values.set(name, value));
 			}
 			return values;
 		};
@@ -284,6 +303,13 @@ export default class Lowering {
 
 	opaque(e) {
 		const defs = Array.from(writes(e));
+		if (e.op === 'branch') {
+			// the condition is kept apart, so it can be simplified like the other expressions.
+			const body = reads(e.t, reads(e.f));
+			const uses = Array.from(new Set(Array.from(body).concat(defs))).map(variable);
+			this.push({ kind: 'effect', il: e, uses, defs, cond: clone(e.cond) });
+			return;
+		}
 		// a conditional write keeps the old value: the written variables are used too.
 		const uses = Array.from(new Set(Array.from(reads(e)).concat(defs))).map(variable);
 		this.push({ kind: 'effect', il: e, uses, defs });

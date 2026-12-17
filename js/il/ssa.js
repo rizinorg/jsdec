@@ -30,15 +30,38 @@ function roots(s) {
 		case 'call':
 			return [[s, 'target']].concat(s.args.map((_, i) => [s.args, i]));
 		case 'effect':
-			return s.uses.map((_, i) => [s.uses, i]);
-		case 'cond':
+			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
 		case 'switch':
+			return s.guard ? [[s, 'x'], [s, 'guard']] : [[s, 'x']];
+		case 'cond':
 		case 'goto':
 		case 'return':
 			return [[s, 'x']];
 		default:
 			return [];
 	}
+}
+
+// expressions where the definitions can be inlined (the uses of an effect are not).
+function inlineRoots(s) {
+	if (s.kind === 'effect') {
+		return s.cond ? [[s, 'cond']] : [];
+	}
+	return roots(s);
+}
+
+// true when the use of name#ver can receive an inlined expression.
+function canReceive(s, name, ver) {
+	const used = list => list.some(x => x.name === name && x.ver === ver);
+	if (s.kind === 'phi') {
+		return false;
+	} else if (s.kind === 'effect') {
+		return !!s.cond && !used(s.uses);
+	} else if (s.kind === 'call') {
+		// the call arguments are not printed (yet), so they keep their assignments.
+		return !used(s.args);
+	}
+	return true;
 }
 
 function defsOf(s) {
@@ -81,13 +104,6 @@ function substitute(e, name, ver, value) {
 	return n;
 }
 
-function hasLoad(e) {
-	if (!e || typeof e !== 'object') {
-		return false;
-	}
-	return e.op === 'load' || e.op === 'loadw' || Object.keys(e).some(k => k !== 'op' && hasLoad(e[k]));
-}
-
 // cheap expressions are inlined in every use (i.e. x, 1, x + 1).
 function isCheap(e) {
 	const leaf = x => x && (isVar(x) || x.op === 'bitv' || x.op === 'b0' || x.op === 'b1');
@@ -100,7 +116,45 @@ function isCheap(e) {
 	if (['add', 'sub', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr'].includes(e.op)) {
 		return isVar(e.x) && e.y && e.y.op === 'bitv';
 	}
+	if (['eq', 'ule', 'ult', 'sle', 'slt'].includes(e.op)) {
+		// comparisons of variables and constants (i.e. flags)
+		return leaf(e.x) && leaf(e.y);
+	}
+	if (e.op === 'inv') {
+		return isCheap(e.x);
+	}
 	return false;
+}
+
+// loads of an expression: [{ key, bits }]
+function loads(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'load') {
+		out.push({ key: e.key, bits: 8 });
+	} else if (e.op === 'loadw') {
+		out.push({ key: e.key, bits: e.bits });
+	}
+	Object.keys(e).forEach(k => k !== 'op' && loads(e[k], out));
+	return out;
+}
+
+// address as { base, offset }: base is null for constant addresses.
+function decompose(key) {
+	if (key && key.op === 'bitv') {
+		return { base: null, offset: key.value };
+	}
+	if (key && (key.op === 'add' || key.op === 'sub') && key.y && key.y.op === 'bitv') {
+		const value = BigInt.asIntN(key.y.bits, key.y.value);
+		return { base: key.x, offset: key.op === 'add' ? value : -value };
+	}
+	return { base: key, offset: 0n };
+}
+
+// cheap boolean comparisons (i.e. the flags)
+function isComparison(e) {
+	return isCheap(e) && ['eq', 'ule', 'ult', 'sle', 'slt', 'inv'].includes(e.op);
 }
 
 function isSideEffect(s) {
@@ -113,11 +167,51 @@ export default class SSA {
 	 * @param {BigInt} entry
 	 * @param {ILPrinter} printer - used for the register widths
 	 */
-	constructor(blocks, entry, printer) {
+	constructor(blocks, entry, printer, context) {
 		this.blocks = blocks;
 		this.entry = entry;
 		this.printer = printer;
 		this.defs = new Map();
+		// stack and frame pointers: their memory is not the one of constant addresses.
+		this.stack = new Set([context.sp, context.bp].filter(x => !!x));
+	}
+
+	/**
+	 * True when the two memory accesses may overlap.
+	 */
+	mayAlias(a, b) {
+		const x = decompose(a.key);
+		const y = decompose(b.key);
+		const overlap = () => {
+			const xs = x.offset;
+			const ys = y.offset;
+			return xs < ys + BigInt(Math.max(b.bits, 8) / 8) && ys < xs + BigInt(Math.max(a.bits, 8) / 8);
+		};
+		if (!x.base && !y.base) {
+			return overlap();
+		}
+		if (x.base && y.base && Fold.equal(x.base, y.base)) {
+			return overlap();
+		}
+		const isStack = base => !!base && isVar(base) && this.stack.has(base.name);
+		if ((!x.base && isStack(y.base)) || (!y.base && isStack(x.base))) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * True when the statement may change the memory read by the expression.
+	 */
+	clobbersMemory(s, read) {
+		if (s.kind === 'call' || s.kind === 'effect') {
+			return true;
+		}
+		if (s.kind !== 'store') {
+			return false;
+		}
+		const store = { key: s.key, bits: s.bits || 8 };
+		return read.some(l => this.mayAlias(l, store));
 	}
 
 	run() {
@@ -126,10 +220,14 @@ export default class SSA {
 		this.placePhis();
 		this.rename();
 		this.deadCode();
-		for (let i = 0; i < 16 && this.inline(); i++) {
-			// until nothing changes.
+		for (let i = 0; i < 16; i++) {
+			const changed = this.inline();
+			// the inlining can leave unused definitions, which can block the next inlining.
+			this.deadCode();
+			if (!changed) {
+				break;
+			}
 		}
-		this.deadCode();
 		this.used = this.uses();
 	}
 
@@ -412,29 +510,35 @@ export default class SSA {
 				if (!isCheap(s.x) && list.length > 1) {
 					continue;
 				}
-				const position = u => (u.stmt === block.term ? stmts.length : stmts.indexOf(u.stmt));
+				const position = u => {
+					const target = this.blocks.get(u.block);
+					return u.stmt === target.term ? target.stmts.length : target.stmts.indexOf(u.stmt);
+				};
 				const inlinable = list.filter(u => {
-					if (u.block !== a || u.stmt.kind === 'phi' || u.stmt.kind === 'effect') {
-						return false;
-					}
-					// the call arguments are not printed (yet), so they keep their assignments.
-					if (u.stmt.kind === 'call' && u.stmt.args.some(x => x.name === s.name && x.ver === ver)) {
+					if (!canReceive(u.stmt, s.name, ver)) {
 						return false;
 					}
 					const j = position(u);
+					if (u.block !== a) {
+						return j >= 0 && this.safeAcross(a, i, u.block, j, s.x);
+					}
 					return j > i && this.safe(stmts, i, j, s.x);
 				});
 				const all = list.length > 0 && inlinable.length === list.length;
-				// an assignment used more than once is inlined only when it disappears.
-				if (!all && list.length > 1) {
+				// an assignment used more than once is inlined only when it disappears,
+				// except comparisons (flags), which are always inlined into the conditions.
+				if (!all && list.length > 1 && !isComparison(s.x)) {
 					continue;
+				}
+				if (!all && list.length > 1) {
+					inlinable.splice(0, inlinable.length, ...inlinable.filter(u => ['cond', 'switch', 'effect'].includes(u.stmt.kind)));
 				}
 				// when the assignment stays, its value cannot be read after it (x = x + 1).
 				if (!all && reads(s.x).has(s.name)) {
 					continue;
 				}
 				inlinable.forEach(u => {
-					roots(u.stmt).forEach(([o, k]) => {
+					inlineRoots(u.stmt).forEach(([o, k]) => {
 						o[k] = Fold.pure(substitute(o[k], s.name, ver, s.x));
 					});
 					changed = true;
@@ -460,13 +564,10 @@ export default class SSA {
 		}
 		let changed = false;
 		list.forEach(u => {
-			if (u.done || u.stmt.kind === 'phi' || u.stmt.kind === 'effect') {
+			if (u.done || !canReceive(u.stmt, s.name, ver)) {
 				return;
 			}
-			if (u.stmt.kind === 'call' && u.stmt.args.some(x => x.name === s.name && x.ver === ver)) {
-				return;
-			}
-			roots(u.stmt).forEach(([o, k]) => {
+			inlineRoots(u.stmt).forEach(([o, k]) => {
 				o[k] = Fold.pure(substitute(o[k], s.name, ver, e));
 			});
 			u.done = true;
@@ -476,18 +577,90 @@ export default class SSA {
 	}
 
 	/**
+	 * Blocks on the paths from the block `from` to the block `to` (both excluded);
+	 * null when there is none, when `to` reaches itself without passing through
+	 * `from` (a loop) or when the region is too big.
+	 */
+	between(from, to) {
+		const LIMIT = 256;
+		const walk = (start, next, stop) => {
+			const seen = new Set();
+			const work = next(start).slice();
+			while (work.length) {
+				const b = work.pop();
+				if (b === stop || seen.has(b)) {
+					continue;
+				}
+				seen.add(b);
+				if (seen.size > LIMIT) {
+					return null;
+				}
+				work.push(...next(b));
+			}
+			return seen;
+		};
+		const succs = b => this.succs.get(b) || [];
+		const preds = b => this.preds.get(b) || [];
+		const forward = walk(from, succs, to);
+		// a path going back through `from` executes the definition again, which is fine;
+		// a cycle from `to` to itself (not through `from`) would need the value to survive.
+		const cycle = walk(to, succs, from);
+		if (!forward || !cycle || cycle.has(to)) {
+			return null;
+		}
+		const reaches = succs(from).includes(to) || Array.from(forward).some(b => succs(b).includes(to));
+		if (!reaches) {
+			return null;
+		}
+		const backward = walk(to, preds, from);
+		if (!backward) {
+			return null;
+		}
+		return Array.from(forward).filter(b => backward.has(b));
+	}
+
+	/**
+	 * True when the expression computed at i of the block `from` can be moved
+	 * at j of the block `to`: no path between them changes what it reads.
+	 */
+	safeAcross(from, i, to, j, e) {
+		if (!this.reachable.has(to)) {
+			return false;
+		}
+		const region = this.between(from, to);
+		if (!region) {
+			return false;
+		}
+		const read = reads(e);
+		const memory = loads(e);
+		const clobbers = s => defsOf(s).some(name => read.has(name)) || (memory.length > 0 && this.clobbersMemory(s, memory));
+		const source = this.blocks.get(from).stmts;
+		const target = this.blocks.get(to);
+		if (source.slice(i + 1).some(clobbers) || target.stmts.slice(0, j).some(clobbers)) {
+			return false;
+		}
+		if ((target.phis || []).some(p => read.has(p.name))) {
+			return false;
+		}
+		return region.every(b => {
+			const block = this.blocks.get(b);
+			return !(block.phis || []).some(p => read.has(p.name)) && !block.stmts.some(clobbers);
+		});
+	}
+
+	/**
 	 * True when the expression computed at i can be moved to j: nothing in
 	 * between changes what it reads (variables or memory).
 	 */
 	safe(stmts, i, j, e) {
 		const read = reads(e);
-		const memory = hasLoad(e);
+		const memory = loads(e);
 		for (let k = i + 1; k < j; k++) {
 			const s = stmts[k];
 			if (defsOf(s).some(name => read.has(name))) {
 				return false;
 			}
-			if (memory && isSideEffect(s)) {
+			if (memory.length && this.clobbersMemory(s, memory)) {
 				return false;
 			}
 		}

@@ -57,6 +57,8 @@ class Block {
 		this.pure = false;
 		// addresses of the delay slots of the last instruction.
 		this.slots = [];
+		// jump table with a bounds check: { cond, dst }
+		this.switchGuard = null;
 		this.reorderDelaySlots();
 		this.terminal();
 	}
@@ -93,6 +95,11 @@ class Block {
 		}
 		const list = flatten(last.il);
 		const end = list[list.length - 1];
+		if (this.cases.length && end.op === 'branch' && this.guardedSwitch(end)) {
+			list.pop();
+			this.tail = list;
+			return;
+		}
 		if (!this.conditional) {
 			if (jumpsTo(end, this.jump)) {
 				list.pop();
@@ -108,6 +115,24 @@ class Block {
 		this.negated = found.negated;
 		this.tail = list;
 		this.protectCondition();
+	}
+
+	/**
+	 * Jump table with a bounds check: branch (guard, jmp (table), nop), where
+	 * the default case is the fall through.
+	 */
+	guardedSwitch(end) {
+		const side = e => {
+			const list = flatten(e).filter(x => x.op !== 'nop' && x.op !== 'empty');
+			return list.length === 1 && list[0].op === 'jmp' && list[0].dst.op !== 'bitv' ? list[0] : null;
+		};
+		const empty = e => flatten(e).every(x => x.op === 'nop' || x.op === 'empty');
+		if (side(end.t) && empty(end.f)) {
+			this.switchGuard = { cond: end.cond, dst: side(end.t).dst };
+		} else if (side(end.f) && empty(end.t)) {
+			this.switchGuard = { cond: Fold.pure({ op: 'inv', x: end.cond }), dst: side(end.f).dst };
+		}
+		return !!this.switchGuard;
 	}
 
 	/**
@@ -196,7 +221,7 @@ class Decompiler {
 		this.asm = rizin.config_bool('jsdec.asm');
 		const lowering = new Lowering(this.printer, context);
 		this.blocks.forEach(b => lowering.block(b));
-		this.ssa = new SSA(this.blocks, graph.entry, this.printer);
+		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
 		this.blocks.forEach(b => {
 			b.pure = b.conditional && !!b.term.x && b.stmts.length === 0;
@@ -279,6 +304,10 @@ class Decompiler {
 		const printer = this.printer;
 		switch (s.kind) {
 			case 'assign':
+				if (s.x.op === 'var' && s.x.name === s.name) {
+					// x = x: a copy kept for a phi, it does nothing without the versions.
+					return [];
+				}
 				return [ind + s.name + ' = ' + printer.expr(s.x) + ';'];
 			case 'store':
 				return [ind + '*(' + (s.bits ? uint(s.bits) : 'void') + ' *)' + printer.address(s.key) + ' = ' + printer.expr(s.value) + ';'];
@@ -289,6 +318,9 @@ class Decompiler {
 			case 'effect':
 				if (!s.il) {
 					return [ind + '/* no il: ' + s.op.disasm + ' */'];
+				}
+				if (s.cond) {
+					return printer.branch(printer.expr(s.cond), s.il, ind, dst => this.jump(dst), Fold.pure({ op: 'inv', x: s.cond }));
 				}
 				return printer.effect(s.il, ind, dst => this.jump(dst));
 			default:
@@ -312,12 +344,15 @@ class Decompiler {
 			case 'goto':
 				return [ind + 'goto *' + printer.expr(t.x) + ';'];
 			case 'switch': {
-				const lines = [ind + 'switch (' + printer.expr(t.x) + ') {'];
+				// a guarded switch falls through to the default case (the next block).
+				const inner = t.guard ? ind + INDENT : ind;
+				const lines = [inner + 'switch (' + printer.expr(t.x) + ') {'];
 				t.cases.forEach(c => {
 					this.labels.add(c.jump);
-					lines.push(ind + 'case ' + c.value + ':', ind + INDENT + 'goto ' + this.label(c.jump) + ';');
+					lines.push(inner + 'case ' + c.value + ':', inner + INDENT + 'goto ' + this.label(c.jump) + ';');
 				});
-				return lines.concat([ind + '}']);
+				lines.push(inner + '}');
+				return t.guard ? [ind + 'if (' + printer.expr(t.guard) + ') {'].concat(lines, [ind + '}']) : lines;
 			}
 			default:
 				// cond is printed by the structurer

@@ -6,6 +6,8 @@
  * into C-like statements and expressions. No simplification is done here.
  */
 
+import Fold from './fold.js';
+
 const INDENT = '    ';
 
 function hex(value) {
@@ -43,15 +45,18 @@ const BINARY = {
 	and: ['&&', P.land], or: ['||', P.lor], xor: ['!=', P.equality],
 	add: ['+', P.add], sub: ['-', P.add], mul: ['*', P.mul], div: ['/', P.mul], mod: ['%', P.mul],
 	logand: ['&', P.band], logor: ['|', P.bor], logxor: ['^', P.bxor],
-	eq: ['==', P.equality], ule: ['<=', P.relational],
+	eq: ['==', P.equality], ule: ['<=', P.relational], ult: ['<', P.relational],
 };
 
-const SIGNED = { sdiv: ['/', P.mul], smod: ['%', P.mul], sle: ['<=', P.relational] };
+const SIGNED = { sdiv: ['/', P.mul], smod: ['%', P.mul], sle: ['<=', P.relational], slt: ['<', P.relational] };
+
+// comparisons with the constant on the left are printed mirrored (1 < x => x > 1).
+const MIRROR = { ule: ['>=', 'uge'], ult: ['>', 'ugt'], sle: ['>=', 'sge'], slt: ['>', 'sgt'], eq: ['==', 'eq'] };
 
 // operators which are always wrapped when mixed with other binary operators.
 const PICKY = [P.lor, P.bor, P.bxor, P.band, P.shift];
 
-const BOOLEAN = ['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'msb', 'lsb', 'is_zero',
+const BOOLEAN = ['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero',
 	'is_finite', 'is_nan', 'is_inf', 'is_fzero', 'is_fneg', 'is_fpos', 'forder', 'frequal', 'fexcept'];
 
 export default class ILPrinter {
@@ -132,13 +137,33 @@ export default class ILPrinter {
 			const y = { op: 'bitv', bits: e.y.bits, value: BigInt.asUintN(e.y.bits, -e.y.value) };
 			return this.binary(e.x, y, BINARY[e.op === 'add' ? 'sub' : 'add'], '', '');
 		}
+		const constLeft = e.x && e.x.op === 'bitv' && !(e.y && e.y.op === 'bitv');
+		const constRight = e.y && e.y.op === 'bitv';
+		if (MIRROR[e.op] && (constLeft || (e.mirror && !constRight))) {
+			const [operator] = MIRROR[e.op];
+			const info = [operator, e.op === 'eq' ? P.equality : P.relational];
+			if (SIGNED[e.op]) {
+				return this.signed(e.y, e.x, info);
+			}
+			return this.binary(e.y, e.x, info, '', '');
+		}
+		if (e.op === 'inv' && e.x && e.x.op === 'msb' && this.width(e.x.x) > 1) {
+			// !MSB(x) => (intN_t)x >= 0
+			return this.signed(e.x.x, { op: 'bitv', bits: this.width(e.x.x), value: 0n }, ['>=', P.relational]);
+		}
+		if (e.op === 'inv' && e.x && e.x.op === 'is_zero') {
+			// !(x == 0) => x != 0
+			return { s: this.wrap(e.x.x, P.equality, false) + ' != 0', p: P.equality, binary: true };
+		}
+		if (e.op === 'inv' && e.x && e.x.op === 'eq') {
+			// !(a == b) => a != b
+			return this.binary(e.x.x, e.x.y, ['!=', P.equality], '', '');
+		}
 		if (BINARY[e.op]) {
 			return this.binary(e.x, e.y, BINARY[e.op], '', '');
 		}
 		if (SIGNED[e.op]) {
-			const bits = this.width(e.x) || this.width(e.y);
-			const cast = '(' + (bits ? sint(bits) : 'signed') + ')';
-			return this.binary(e.x, e.y, SIGNED[e.op], cast, cast);
+			return this.signed(e.x, e.y, SIGNED[e.op]);
 		}
 		switch (e.op) {
 			case 'var':
@@ -158,6 +183,10 @@ export default class ILPrinter {
 			case 'is_zero':
 				return { s: this.wrap(e.x, P.equality, false) + ' == 0', p: P.equality, binary: true };
 			case 'msb':
+				// sign of x: (intN_t)x < 0
+				if (this.width(e.x) > 1) {
+					return { s: this.signed(e.x, { op: 'bitv', bits: this.width(e.x), value: 0n }, ['<', P.relational]).s, p: P.relational, binary: true };
+				}
 				return primary('MSB(' + this.expr(e.x) + ')');
 			case 'lsb':
 				return { s: this.wrap(e.x, P.band, true) + ' & 1', p: P.band, binary: true };
@@ -190,6 +219,24 @@ export default class ILPrinter {
 		const n = this.node(e);
 		const mixed = picky && n.binary && n.p !== required;
 		return n.p < required || mixed ? '(' + n.s + ')' : n.s;
+	}
+
+	// signed operation: the variables are casted, the constants are printed as signed numbers.
+	signed(x, y, info) {
+		const bits = this.width(x) || this.width(y);
+		const cast = '(' + (bits ? sint(bits) : 'signed') + ')';
+		const operand = e => {
+			if (e && e.op === 'bitv') {
+				const value = BigInt.asIntN(e.bits, e.value);
+				return value < 0n ? '-' + constant(-value, e.bits) : constant(value, e.bits);
+			}
+			if (e && e.op === 'cast' && e.bits === bits && (!e.fill || e.fill.op === 'b0')) {
+				// (int32_t)(uint32_t)x => (int32_t)x
+				e = e.x;
+			}
+			return cast + this.wrap(e, P.unary, false);
+		};
+		return { s: operand(x) + ' ' + info[0] + ' ' + operand(y), p: info[1], binary: true };
 	}
 
 	binary(x, y, info, castx, casty) {
@@ -291,27 +338,35 @@ export default class ILPrinter {
 				this.effect(e.body, ind + INDENT, jump, lines);
 				lines.push(ind + '}');
 				break;
-			case 'branch': {
-				const t = this.effect(e.t, ind + INDENT, jump);
-				const f = this.effect(e.f, ind + INDENT, jump);
-				if (!t.length && !f.length) {
-					break;
-				}
-				if (!t.length) {
-					lines.push(ind + 'if (!(' + this.expr(e.cond) + ')) {', ...f, ind + '}');
-					break;
-				}
-				lines.push(ind + 'if (' + this.expr(e.cond) + ') {', ...t);
-				if (f.length) {
-					lines.push(ind + '} else {', ...f);
-				}
-				lines.push(ind + '}');
+			case 'branch':
+				lines.push(...this.branch(this.expr(e.cond), e, ind, jump, Fold.pure({ op: 'inv', x: e.cond })));
 				break;
-			}
 			default:
 				lines.push(ind + '/* unknown effect ' + e.op + ' */');
 				break;
 		}
+		return lines;
+	}
+
+	/**
+	 * Lines of a branch effect with the given condition (string); negated is the
+	 * negated condition (expression), used when only the false side has code.
+	 */
+	branch(cond, e, ind, jump, negated) {
+		const t = this.effect(e.t, ind + INDENT, jump);
+		const f = this.effect(e.f, ind + INDENT, jump);
+		if (!t.length && !f.length) {
+			return [];
+		}
+		if (!t.length) {
+			const not = negated ? this.expr(negated) : '!(' + cond + ')';
+			return [ind + 'if (' + not + ') {', ...f, ind + '}'];
+		}
+		const lines = [ind + 'if (' + cond + ') {', ...t];
+		if (f.length) {
+			lines.push(ind + '} else {', ...f);
+		}
+		lines.push(ind + '}');
 		return lines;
 	}
 
