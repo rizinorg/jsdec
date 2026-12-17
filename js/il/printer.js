@@ -79,7 +79,7 @@ export default class ILPrinter {
 		}
 		switch (e.op) {
 			case 'var':
-				return this.regs.get(e.name) || this.locals.get(e.name) || 0;
+				return e.bits || this.regs.get(e.name) || this.locals.get(e.name) || 0;
 			case 'bitv':
 			case 'cast':
 			case 'loadw':
@@ -320,4 +320,4 @@ export default class ILPrinter {
 	}
 }
 
-export { INDENT, hex };
+export { INDENT, hex, uint };

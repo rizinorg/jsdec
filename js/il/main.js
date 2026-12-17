@@ -5,20 +5,19 @@
  * Experimental RzIL decompiler (jsdec.il); this does not use any code from libdec.
  *
  * - rizin.il_graph() returns the function blocks with the RzIL of each instruction
+ * - arch.js applies the architecture specific rules, fold.js folds the constants
+ * - lower.js converts the RzIL into statements, ssa.js removes the dead code
+ *   and inlines the expressions
  * - the structurer converts the control flow graph into an AST
- * - the printer converts the RzIL of each block into C-like statements
+ * - the printer converts the statements into C-like code
  */
 
 import Structurer from './structurer.js';
-import ILPrinter, { INDENT, hex } from './printer.js';
+import ILPrinter, { INDENT, hex, uint } from './printer.js';
 import Fold from './fold.js';
-
-function flatten(il) {
-	if (!il) {
-		return [];
-	}
-	return il.op === 'seq' ? il.list.slice() : [il];
-}
+import Lowering, { flatten, reads, writes, hasJump } from './lower.js';
+import SSA from './ssa.js';
+import ArchRules from './arch.js';
 
 // true when the effect is (or ends with) a jump to the given address.
 function jumpsTo(effect, address) {
@@ -35,42 +34,10 @@ function functionName(address) {
 	}
 }
 
-// names of the variables read by an expression or effect.
-function reads(e, out = new Set()) {
-	if (!e || typeof e !== 'object') {
-		return out;
-	}
-	if (e.op === 'var') {
-		out.add(e.name);
-	}
-	Object.keys(e).forEach(k => k !== 'op' && reads(e[k], out));
-	return out;
-}
-
-// true when the effect contains a jmp.
-function hasJump(e) {
-	if (!e || typeof e !== 'object') {
-		return false;
-	}
-	return e.op === 'jmp' || Object.keys(e).some(k => k !== 'op' && hasJump(e[k]));
-}
-
-// names of the variables written by an effect.
-function writes(e, out = new Set()) {
-	if (!e || typeof e !== 'object') {
-		return out;
-	}
-	if (e.op === 'set') {
-		out.add(e.name);
-	}
-	Object.keys(e).forEach(k => k !== 'op' && k !== 'x' && writes(e[k], out));
-	return out;
-}
-
 class Block {
-	constructor(block, addresses) {
+	constructor(block, addresses, rules) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? Fold.effect(op.il) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? Fold.effect(rules.apply(op.il, op)) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;
@@ -217,18 +184,23 @@ class Block {
 class Decompiler {
 	constructor(context, graph) {
 		this.graph = graph;
+		this.context = context;
 		this.printer = new ILPrinter(context);
 		const addresses = new Set(graph.blocks.map(b => b.address));
-		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses)]));
+		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
+		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules)]));
 		this.blocks.forEach(b => this.skipDelaySlotBlock(b));
 		// structurer node of the condition of a conditional block with statements
 		this.condNodes = new Map();
 		this.labels = new Set();
+		this.asm = rizin.config_bool('jsdec.asm');
+		const lowering = new Lowering(this.printer, context);
+		this.blocks.forEach(b => lowering.block(b));
+		this.ssa = new SSA(this.blocks, graph.entry, this.printer);
+		this.ssa.run();
 		this.blocks.forEach(b => {
-			b.pure = b.conditional && b.cond && this.lines(b, '').length === 0;
+			b.pure = b.conditional && !!b.term.x && b.stmts.length === 0;
 		});
-		// the dry run above may have added labels.
-		this.labels.clear();
 	}
 
 	/**
@@ -267,56 +239,104 @@ class Decompiler {
 
 	cond(node) {
 		const block = this.blocks.get(this.condNodes.get(node) || node);
-		if (!block.cond) {
+		if (!block.term || !block.term.x) {
 			return '/* unknown condition */ true';
 		}
-		const s = this.printer.expr(block.cond);
-		return block.negated ? '!(' + s + ')' : s;
+		return this.printer.expr(block.term.x);
 	}
 
-	// renders a jmp which is not the block terminator.
-	jump(block, op, isLast, dst) {
+	// negated condition of a conditional block.
+	notCond(node) {
+		const block = this.blocks.get(this.condNodes.get(node) || node);
+		if (!block.term || !block.term.x) {
+			return '/* unknown condition */ false';
+		}
+		return this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x }));
+	}
+
+	callName(target) {
+		if (!target) {
+			return '/* unknown */';
+		} else if (target.op === 'bitv') {
+			return functionName(target.value) || 'fcn_' + target.value.toString(16);
+		}
+		return '(*' + this.printer.wrap(target, 14, false) + ')';
+	}
+
+	// renders a jmp inside an effect which could not be lowered.
+	jump(dst) {
 		if (dst.op === 'bitv') {
-			if (op.call) {
-				const name = functionName(dst.value);
-				return (name || 'fcn_' + dst.value.toString(16)) + ' ();';
-			}
 			if (this.blocks.has(dst.value)) {
 				this.labels.add(dst.value);
 				return 'goto ' + this.label(dst.value) + ';';
 			}
-			return 'goto ' + hex(dst.value) + '; // tail call';
+			return 'goto ' + hex(dst.value) + ';';
 		}
-		const target = this.printer.expr(dst);
-		if (op.call) {
-			return '(*' + target + ') ();';
-		}
-		if (isLast && block.cases.length) {
-			return 'switch (' + target + ') { ' + block.cases.map(c => 'case ' + c.value + ': goto ' + this.label(c.jump) + ';').join(' ') + ' }';
-		}
-		if (isLast && block.jump === undefined) {
-			return 'return; // jmp ' + target;
-		}
-		return 'goto *' + target + ';';
+		return 'goto *' + this.printer.expr(dst) + ';';
 	}
 
-	// statements of a block; comments (disassembly) are added only when asm is true.
-	lines(block, ind, asm) {
+	stmt(s, ind) {
+		const printer = this.printer;
+		switch (s.kind) {
+			case 'assign':
+				return [ind + s.name + ' = ' + printer.expr(s.x) + ';'];
+			case 'store':
+				return [ind + '*(' + (s.bits ? uint(s.bits) : 'void') + ' *)' + printer.address(s.key) + ' = ' + printer.expr(s.value) + ';'];
+			case 'call': {
+				const result = this.ssa.callResult(s) ? s.ret + ' = ' : '';
+				return [ind + result + this.callName(s.target) + ' ();'];
+			}
+			case 'effect':
+				if (!s.il) {
+					return [ind + '/* no il: ' + s.op.disasm + ' */'];
+				}
+				return printer.effect(s.il, ind, dst => this.jump(dst));
+			default:
+				return [ind + '/* unknown statement ' + s.kind + ' */'];
+		}
+	}
+
+	terminator(t, ind) {
+		if (!t) {
+			return [];
+		}
+		const printer = this.printer;
+		switch (t.kind) {
+			case 'return':
+				if (!t.x || this.ssa.isEntryValue(t.x)) {
+					return [ind + 'return;'];
+				}
+				return [ind + 'return ' + printer.expr(t.x) + ';'];
+			case 'tail':
+				return [ind + 'return ' + this.callName(t.target) + ' (); // tail call'];
+			case 'goto':
+				return [ind + 'goto *' + printer.expr(t.x) + ';'];
+			case 'switch': {
+				const lines = [ind + 'switch (' + printer.expr(t.x) + ') {'];
+				t.cases.forEach(c => {
+					this.labels.add(c.jump);
+					lines.push(ind + 'case ' + c.value + ':', ind + INDENT + 'goto ' + this.label(c.jump) + ';');
+				});
+				return lines.concat([ind + '}']);
+			}
+			default:
+				// cond is printed by the structurer
+				return [];
+		}
+	}
+
+	// statements of a block; the disassembly is added when jsdec.asm is true.
+	lines(block, ind) {
 		const lines = [];
-		block.ops.forEach((op, i) => {
-			const isLast = i === block.ops.length - 1;
-			if (asm) {
+		let op = null;
+		block.stmts.forEach(s => {
+			if (this.asm && s.op !== op) {
+				op = s.op;
 				lines.push(ind + '// ' + hex(op.offset) + ': ' + op.disasm);
 			}
-			if (!op.il) {
-				lines.push(ind + '/* no il: ' + op.disasm + ' */');
-				return;
-			}
-			const effects = isLast && block.tail ? block.tail : [op.il];
-			const jump = dst => this.jump(block, op, isLast, dst);
-			effects.forEach(e => this.printer.effect(e, ind, jump, lines));
+			lines.push(...this.stmt(s, ind));
 		});
-		return lines;
+		return lines.concat(this.terminator(block.term, ind));
 	}
 
 	blockLines(address, ind) {
@@ -325,7 +345,7 @@ class Decompiler {
 		if (this.labels.has(address)) {
 			lines.push(ind.slice(INDENT.length) + this.label(address) + ':');
 		}
-		return lines.concat(this.lines(block, ind, true));
+		return lines.concat(this.lines(block, ind));
 	}
 
 	flow() {
@@ -362,6 +382,7 @@ class Decompiler {
 		});
 		const hooks = {
 			cond: node => this.cond(node),
+			notCond: node => this.notCond(node),
 			block: (address, ind) => this.blockLines(address, ind),
 			label: node => this.label(this.condNodes.get(node) || node),
 		};
@@ -407,6 +428,11 @@ function collectExpr(e, emitted) {
 	}
 }
 
+// paints in green the comments (both /* ... */ and // ...) of a line.
+function colorComments(line) {
+	return line.replace(/\/\*.*?\*\/|\/\/.*$/g, m => '\x1b[32m' + m + '\x1b[0m');
+}
+
 export default function main() {
 	try {
 		const context = rizin.il_context();
@@ -420,7 +446,10 @@ export default function main() {
 			return;
 		}
 		const decompiler = new Decompiler(context, graph);
-		const lines = ['/* jsdec pseudo code output (RzIL, experimental) */'].concat(decompiler.decompile());
+		let lines = ['/* jsdec pseudo code output (RzIL, experimental) */'].concat(decompiler.decompile());
+		if (rizin.config_int('scr.color') > 0) {
+			lines = lines.map(colorComments);
+		}
 		console.log(lines.join('\n'));
 	} catch (e) {
 		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));

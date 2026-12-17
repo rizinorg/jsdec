@@ -23,6 +23,33 @@ function signed(value, bits) {
 }
 
 const isConst = e => e && e.op === 'bitv';
+
+// width in bits of an expression, when it is known.
+function width(e) {
+	switch (e.op) {
+		case 'var':
+		case 'bitv':
+		case 'cast':
+		case 'loadw':
+			return e.bits;
+		case 'load':
+			return 8;
+		default:
+			return undefined;
+	}
+}
+
+// structural equality of two expressions.
+function equal(a, b) {
+	if (a === b) {
+		return true;
+	}
+	if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+		return false;
+	}
+	const ka = Object.keys(a);
+	return ka.length === Object.keys(b).length && ka.every(k => equal(a[k], b[k]));
+}
 const isBool = e => e && (e.op === 'b0' || e.op === 'b1');
 
 const BINARY = {
@@ -39,6 +66,79 @@ const COMPARE = {
 	ule: (x, y) => x <= y,
 	sle: (x, y, bits) => signed(x, bits) <= signed(y, bits),
 };
+
+// number of uses of a let bound variable.
+function uses(e, name) {
+	if (!e || typeof e !== 'object') {
+		return 0;
+	}
+	if (e.op === 'var' && e.kind === 'let' && e.name === name) {
+		return 1;
+	}
+	let count = 0;
+	for (const k of Object.keys(e)) {
+		if (k === 'op' || (e.op === 'let' && e.name === name && k === 'body')) {
+			// the inner let shadows the name.
+			continue;
+		}
+		count += uses(e[k], name);
+	}
+	return count;
+}
+
+// replaces the let bound variable with the value.
+function bind(e, name, value) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (e.op === 'var' && e.kind === 'let' && e.name === name) {
+		return value;
+	}
+	const n = {};
+	for (const k of Object.keys(e)) {
+		const shadowed = e.op === 'let' && e.name === name && k === 'body';
+		n[k] = k === 'op' || shadowed ? e[k] : bind(e[k], name, value);
+	}
+	return n;
+}
+
+// ops which always produce a boolean
+const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'msb', 'lsb', 'is_zero', 'ite']);
+
+const isValue = e => isConst(e) || isBool(e);
+// a constant or an ite tree of constants.
+const isValueTree = e => isValue(e) || (e && e.op === 'ite' && isValueTree(e.x) && isValueTree(e.y));
+const UNARY = ['inv', 'neg', 'lognot', 'is_zero', 'msb', 'lsb', 'cast'];
+
+/**
+ * op (c ? a : b, k) => c ? op (a, k) : op (b, k), only when both sides fold to constants.
+ */
+function distribute(n) {
+	const ite = e => e && e.op === 'ite';
+	let t = null;
+	let f = null;
+	let cond = null;
+	if (UNARY.includes(n.op) && ite(n.x)) {
+		cond = n.x.cond;
+		t = pure(Object.assign({}, n, { x: n.x.x }));
+		f = pure(Object.assign({}, n, { x: n.x.y }));
+	} else if ((BINARY[n.op] || COMPARE[n.op]) && ite(n.x) && isValue(n.y)) {
+		cond = n.x.cond;
+		t = pure(Object.assign({}, n, { x: n.x.x }));
+		f = pure(Object.assign({}, n, { x: n.x.y }));
+	} else if ((BINARY[n.op] || COMPARE[n.op]) && ite(n.y) && isValue(n.x)) {
+		cond = n.y.cond;
+		t = pure(Object.assign({}, n, { y: n.y.x }));
+		f = pure(Object.assign({}, n, { y: n.y.y }));
+	} else {
+		return null;
+	}
+	const booleans = (isBool(t) || isBool(f)) && BOOLEAN_OPS.has(t.op) && BOOLEAN_OPS.has(f.op);
+	if (!(isValueTree(t) && isValueTree(f)) && !booleans) {
+		return null;
+	}
+	return pure({ op: 'ite', cond, x: t, y: f });
+}
 
 const PURE_KEYS = ['x', 'y', 'z', 'cond', 'fill', 'key', 'body', 'rmode'];
 const EFFECT_KEYS = ['t', 'f', 'data', 'ctrl'];
@@ -57,7 +157,53 @@ function pure(e) {
 		}
 	});
 	const { x, y } = n;
-	if (BINARY[n.op] && isConst(x) && isConst(y)) {
+	const distributed = distribute(n);
+	if (distributed) {
+		return distributed;
+	}
+	if (n.op === 'append' && isConst(x) && isConst(y)) {
+		return bitv((x.value << BigInt(y.bits)) | y.value, x.bits + y.bits);
+	}
+	if (n.op === 'logand' && isConst(y) && x && x.op === 'append' && isConst(x.x) && x.y && x.y.bits !== undefined) {
+		// APPEND(c, low) & k => constant when k does not select bits of low
+		if ((y.value & mask(x.y.bits)) === 0n) {
+			return bitv((x.x.value << BigInt(x.y.bits)) & y.value, y.bits);
+		}
+	}
+		const zero = e => isConst(e) && e.value === 0n;
+	if (['add', 'sub', 'logor', 'logxor', 'shiftl', 'shiftr'].includes(n.op) && zero(y) && !(n.fill && n.fill.op !== 'b0' && n.op.startsWith('shift'))) {
+		// x + 0 => x
+		return x;
+	}
+	if ((n.op === 'add' || n.op === 'logor' || n.op === 'logxor') && zero(x)) {
+		return y;
+	}
+	if (n.op === 'mul' && isConst(y) && y.value === 1n) {
+		return x;
+	}
+	if (n.op === 'logand' && isConst(y) && y.value === mask(y.bits)) {
+		return x;
+	}
+	if (n.op === 'eq' && zero(y) && x && x.op === 'sub') {
+		// a - b == 0 => a == b
+		return pure({ op: 'eq', x: x.x, y: x.y });
+	}
+		if ((n.op === 'logand' || n.op === 'logor') && equal(x, y)) {
+		// x & x => x
+		return x;
+	}
+	if (n.op === 'cast' && x && x.op === 'cast' && x.bits >= n.bits) {
+		// (uint32_t)(uint64_t)y => (uint32_t)y
+		return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x });
+	}
+	// (a + c1) + c2 => a + (c1 + c2), also with sub.
+	if ((n.op === 'add' || n.op === 'sub') && isConst(y) && x && (x.op === 'add' || x.op === 'sub') && isConst(x.y) && x.y.bits === y.bits) {
+		const inner = x.op === 'add' ? x.y.value : -x.y.value;
+		const outer = n.op === 'add' ? y.value : -y.value;
+		const value = (inner + outer) & mask(y.bits);
+		return value === 0n ? x.x : { op: 'add', x: x.x, y: bitv(value, y.bits) };
+	}
+		if (BINARY[n.op] && isConst(x) && isConst(y)) {
 		return bitv(BINARY[n.op](x.value, y.value), x.bits);
 	}
 	if (COMPARE[n.op] && isConst(x) && isConst(y)) {
@@ -97,7 +243,16 @@ function pure(e) {
 				return c.op === 'b0' ? o : pure({ op: 'inv', x: o });
 			}
 			return n;
+		case 'let':
+			// let bindings used at most once, or bound to constants/variables, are substituted.
+			if (isConst(x) || isBool(x) || (x && x.op === 'var') || uses(n.body, n.name) <= 1) {
+				return pure(bind(n.body, n.name, x));
+			}
+			return n;
 		case 'ite':
+			if (equal(x, y)) {
+				return x;
+			}
 			if (isBool(n.cond)) {
 				return n.cond.op === 'b1' ? x : y;
 			}
@@ -105,8 +260,20 @@ function pure(e) {
 				// c ? true : false => c
 				return x.op === 'b1' ? n.cond : pure({ op: 'inv', x: n.cond });
 			}
+			if (isBool(x) && !isConst(y) && BOOLEAN_OPS.has(y.op)) {
+				// c ? true : y => c || y, c ? false : y => !c && y
+				return x.op === 'b1' ? pure({ op: 'or', x: n.cond, y }) : pure({ op: 'and', x: pure({ op: 'inv', x: n.cond }), y });
+			}
+			if (isBool(y) && !isConst(x) && BOOLEAN_OPS.has(x.op)) {
+				// c ? x : false => c && x, c ? x : true => !c || x
+				return y.op === 'b0' ? pure({ op: 'and', x: n.cond, y: x }) : pure({ op: 'or', x: pure({ op: 'inv', x: n.cond }), y: x });
+			}
 			return n;
 		case 'cast':
+			if (x && width(x) === n.bits) {
+				// same width: the cast does nothing.
+				return x;
+			}
 			if (!isConst(x) || !isBool(n.fill)) {
 				return n;
 			}
@@ -156,4 +323,4 @@ function effect(e) {
 	return n;
 }
 
-export default { pure, effect };
+export default { pure, effect, equal };

@@ -392,7 +392,7 @@ static JSValue js_il_effect(JSContext *ctx, RzILOpEffect *op) {
 
 #define JSDEC_IL_MAX_OP_SIZE 32
 
-// { offset, size, disasm, il, call?, jump?, delay? }; returns the instruction size or 0.
+// { offset, size, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
 static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue ops, st64 *index) {
 	ut8 buffer[JSDEC_IL_MAX_OP_SIZE];
 	ut64 length = RZ_MIN(end - addr, (ut64)sizeof(buffer));
@@ -417,6 +417,9 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 	}
 	if (aop.jump != UT64_MAX) {
 		js_set_ut64(ctx, op, "jump", aop.jump);
+	}
+	if ((aop.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_RET) {
+		JS_SetPropertyStr(ctx, op, "ret", JS_TRUE);
 	}
 	if (aop.delay > 0) {
 		JS_SetPropertyStr(ctx, op, "delay", JS_NewInt32(ctx, aop.delay));
@@ -545,8 +548,8 @@ RIZIN_NATIVE(il_context) {
 	js_il_set_reg_role(ctx, core, object, "bp", RZ_REG_NAME_BP);
 	js_il_set_reg_role(ctx, core, object, "lr", RZ_REG_NAME_LR);
 
-	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
-	const char *cc = fcn && fcn->cc ? fcn->cc : rz_analysis_cc_default(core->analysis);
+	// the arguments are used to model the calls, so the default calling convention is used.
+	const char *cc = rz_analysis_cc_default(core->analysis);
 	JSValue args = JS_NewArray(ctx);
 	index = 0;
 	if (cc) {

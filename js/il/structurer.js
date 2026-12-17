@@ -514,6 +514,7 @@ const PREC = { or: 1, and: 2, not: 3, cond: 4, true: 4, false: 4 };
  *   cond(address)          -> string, the condition of a conditional block (true => jump)
  *   block(address, indent) -> array of lines, the statements of a block
  *   label(address)         -> string, the name used by goto
+ *   notCond(address)       -> string, optional: the negated condition
  */
 const DEFAULT_HOOKS = {
     cond: address => `cond(0x${address.toString(16)})`,
@@ -527,7 +528,9 @@ function exprToString(e, hooks = DEFAULT_HOOKS, parent = 0) {
         case 'cond': s = hooks.cond(e.block); break;
         case 'true': s = 'true'; break;
         case 'false': s = 'false'; break;
-        case 'not': s = '!' + exprToString(e.arg, hooks, PREC.not); break;
+        case 'not':
+            if (e.arg.type === 'cond' && hooks.notCond) { s = hooks.notCond(e.arg.block); return parent > PREC.or ? `(${s})` : s; }
+            s = '!' + exprToString(e.arg, hooks, PREC.not); break;
         case 'and': s = e.args.map(a => exprToString(a, hooks, PREC.and)).join(' && '); break;
         case 'or': s = e.args.map(a => exprToString(a, hooks, PREC.or)).join(' || '); break;
     }
