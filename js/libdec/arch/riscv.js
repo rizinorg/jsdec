@@ -3,7 +3,7 @@
 
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 function load_bits(instr, bits, unsigned) {
 	instr.setBadJump();
@@ -93,7 +93,7 @@ function _compare(instr, context, instructions, cmp, zero) {
 	instr.conditional(instr.parsed.opd[0], zero ? "0" : instr.parsed.opd[1], cmp);
 	var arg = instr.parsed.opd[instr.parsed.opd.length - 1];
 	if (arg.indexOf('0x') == 0) {
-		instr.jump = Long.from(arg, true);
+		instr.jump = Int64.from(arg, true);
 	}
 	return Base.nop();
 }
@@ -124,12 +124,12 @@ function lui32(instr, start, instructions, context) {
 	var address = [
 		function(e, addr) {
 			var imm32 = instr.parsed.opd[1] << 12;
-			return Long.from(imm32, true);
+			return Int64.u64(imm32);
 		},
 		function(e, addr) {
-			var n = Long.from(_hex(e.opd[2]), e.mnem.indexOf('u') > 0, 16);
+			var n = Int64.from(_hex(e.opd[2]), e.mnem.indexOf('u') > 0, 16);
 			var op = e.mnem.replace(/[iu]/g, '');
-			return addr[op](n);
+			return Int64.op(op, addr, n, true);
 		},
 	];
 	var step = 0;
@@ -167,7 +167,7 @@ export default {
 		auipc: function(instr) {
 			var dst = instr.parsed.opd[0];
 			var imm32 = parseInt(instr.parsed.opd[1]);
-			var src = instr.location.add(imm32);
+			var src = Int64.u64(instr.location + BigInt(imm32));
 			return Base.assign(dst, '0x' + src.toString(16));
 		},
 		lui: function(instr) {
@@ -489,7 +489,7 @@ export default {
 		j: function(instr, context, instructions) {
 			var arg = instr.parsed.opd[0];
 			if (arg.indexOf('0x') == 0) {
-				instr.jump = Long.from(arg);
+				instr.jump = Int64.from(arg, false);
 			} else if (_is_last_instruction(instr, instructions)) {
 				return Base.call(arg, []);
 			}

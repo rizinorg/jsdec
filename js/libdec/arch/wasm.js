@@ -454,7 +454,7 @@ var _wasm_arch = {
             return Base.nop();
         },
         end: function(instr, context, instructions) {
-            if (instr.jump && instr.jump.lte(instr.location)) {
+            if (instr.jump && instr.jump <= instr.location) {
                 _set_instruction_conditional(instr, context);
             } else {
                 var curidx = instructions.indexOf(instr);

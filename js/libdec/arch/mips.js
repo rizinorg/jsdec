@@ -4,7 +4,7 @@
 import Instruction from '../core/instruction.js';
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
     const _mips_registers = [
         'zero', 'at', 'v0', 'v1',
@@ -136,12 +136,12 @@ import Long from '../long.js';
         ];
         var address = [
             function(e, addr) {
-                return Long.from(_hex(e.opd[1]) + '0000', true, 16);
+                return Int64.from(_hex(e.opd[1]) + '0000', true, 16);
             },
             function(e, addr) {
-                var n = Long.from(_hex(e.opd[2]), e.mnem.indexOf('u') > 0, 16);
+                var n = Int64.from(_hex(e.opd[2]), e.mnem.indexOf('u') > 0, 16);
                 var op = e.mnem.replace(/[iu]/g, '');
-                return addr[op](n);
+                return Int64.op(op, addr, n, true);
             },
         ];
         var step = 0;

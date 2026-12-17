@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import JSONex from './JSONex.js';
-import Long from './long.js';
 import Anno from './annotation.js';
 import ColorsAnsi from './colors/ansi.js';
 import ColorsInvalid from './colors/invalid.js';
@@ -156,7 +155,7 @@ var _flush_output = function(lines, errors, log) {
         var prefix = Global().evars.extra.allfunctions ? "// " : "";
         if (lines && lines.length > 0) {
             for (var i = 0; i < lines.length; i++) {
-                if (Global().evars.extra.highlights && Global().evars.extra.offset.eq(lines[i].offset || Long.ZERO)) {
+                if (Global().evars.extra.highlights && Global().evars.extra.offset == (lines[i].offset || 0n)) {
                     console.log('\u001b[7m' + lines[i].str + '\u001b[49m\u001b[0m');
                 } else {
                     console.log(lines[i].str);

@@ -9,7 +9,6 @@ module.exports = {
             "process": true,
             "BigInt": true,
             "Global": true,
-            "Limits": true,
             "rizin": true,
             "atob": true,
             "btoa": true,

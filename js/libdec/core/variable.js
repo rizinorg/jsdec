@@ -4,7 +4,7 @@
 
 import Extra from './extra.js';
 import Objects from './objects.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 var _internal_label_cnt = 0;
 var _internal_variable_cnt = 0;
@@ -110,7 +110,7 @@ var _string = function(content) {
 };
 
 var _number = function(content) {
-    this.content = Long.isLong(content) ? ('0x' + content.toString(16)) : content;
+    this.content = Int64.is(content) ? ('0x' + content.toString(16)) : content;
 
     this.toType = function() {
         return '';
@@ -180,5 +180,15 @@ export default {
     },
     newarray: function(type, size, init) {
         return Objects.array(type, size, true, null, init);
+    },
+    /**
+     * Returns the offset (as a signed Number) of a rizin stack variable storage;
+     * rizin uses the `stack` key, older issue files use `stack_off`.
+     * @param {Object} storage - The `storage` object of a variable (see rizin.variables())
+     * @returns {number|undefined}
+     */
+    stackOffset: function(storage) {
+        var offset = storage.stack !== undefined ? storage.stack : storage.stack_off;
+        return offset === undefined ? undefined : Number(Int64.s64(offset));
     },
 };

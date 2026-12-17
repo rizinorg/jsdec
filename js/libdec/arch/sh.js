@@ -8,6 +8,7 @@
 import Instruction from '../core/instruction.js';
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
+import Int64 from '../int64.js';
 
 const _s = 's';
 const _carry = 'c';
@@ -76,7 +77,7 @@ function _arg(instr, idx) {
 		// a great way to fix PC + N
 		if (e.opd[idx].token.startsWith('pc +')) {
 			var n = parseInt(e.opd[idx].token.substr('pc +'.length));
-			var p = instr.location.add(n);
+			var p = Int64.u64(instr.location + BigInt(n));
 			e.opd[idx].token = '0x' + p.toString(16);
 		}
 		return Variable.pointer(e.opd[idx].toString(), e.size || 32, true);

@@ -83,7 +83,7 @@ function _call(instr, context, instructions) {
 
 function _jump(instr, context, instructions) {
 	if (is_last(instr, instructions) &&
-		(instr.jump.gt(instr.location) || instr.jump.lt(instructions[0].location))) {
+		(instr.jump > instr.location || instr.jump < instructions[0].location)) {
 		return _call(instr, context, instructions);
 	}
 	return Base.nop();

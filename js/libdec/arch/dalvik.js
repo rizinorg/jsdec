@@ -4,7 +4,7 @@
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
 import Extra from '../core/extra.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 const JavaObject = 'java.lang.Object';
 const JavaClassCastException = 'java.lang.ClassCastException';
@@ -169,7 +169,7 @@ function _conditional_inline(instr, instructions, a, b, type) {
 	if (next) {
 		instr.jump = next.location;
 	} else {
-		instr.jump = instr.location.add(1);
+		instr.jump = Int64.u64(instr.location + 1n);
 	}
 }
 
@@ -383,48 +383,48 @@ export default {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'EQ');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-nez': function(instr, context, instructions) {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'NE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-ltz': function(instr, context, instructions) {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'LT');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-gez': function(instr, context, instructions) {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'GE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-gtz': function(instr, context, instructions) {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'GT');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-lez': function(instr, context, instructions) {
 			arg_usage(instr.parsed.opd[0], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], '0', 'LE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[1], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[1], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-eq': function(instr, context, instructions) {
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'EQ');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-ne': function(instr, context, instructions) {
@@ -432,7 +432,7 @@ export default {
 			arg_usage(instr.parsed.opd[1], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'NE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-lt': function(instr, context, instructions) {
@@ -440,7 +440,7 @@ export default {
 			arg_usage(instr.parsed.opd[1], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'LT');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-ge': function(instr, context, instructions) {
@@ -448,7 +448,7 @@ export default {
 			arg_usage(instr.parsed.opd[1], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'GE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-gt': function(instr, context, instructions) {
@@ -456,7 +456,7 @@ export default {
 			arg_usage(instr.parsed.opd[1], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'GT');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'if-le': function(instr, context, instructions) {
@@ -464,7 +464,7 @@ export default {
 			arg_usage(instr.parsed.opd[1], JavaObject, context);
 			_set_block_changed(context);
 			instr.conditional(instr.parsed.opd[0], instr.parsed.opd[1], 'LE');
-			instr.jump = !instr.jump ? Long.from(instr.parsed.opd[2], true, 16) : instr.jump;
+			instr.jump = !instr.jump ? Int64.from(instr.parsed.opd[2], true, 16) : instr.jump;
 			return Base.nop();
 		},
 		'invoke-super': _invoke_super,
@@ -558,7 +558,7 @@ export default {
 			var src = instr.parsed.opd[0];
 			var dst = context.data[instr.parsed.opd[1]];
 			if (!dst) {
-				var addr = Long.from(instr.parsed.opd[1], true, instr.parsed.opd[1].startsWith('0x') ? 16 : 10);
+				var addr = Int64.from(instr.parsed.opd[1], true, instr.parsed.opd[1].startsWith('0x') ? 16 : 10);
 				var reference = Global().xrefs.find_string(addr) || Global().xrefs.find_symbol(addr);
 				if (!reference) {
 					var varname = Variable.uniqueName("data");
@@ -689,9 +689,9 @@ export default {
 			return Base.return(Variable.local(p.opd[0], instr.bits, true));
 		},
 		'goto': function(instr, context, instructions) {
-			instr.jump = Long.from(instr.parsed.opd[0], true, 16);
+			instr.jump = Int64.from(instr.parsed.opd[0], true, 16);
 			for (var i = 0; i < instructions.length; i++) {
-				if (instructions[i].location.eq(instr.jump)) {
+				if (instructions[i].location == instr.jump) {
 					/* Sometimes happens that the jump just points to a return*
 					 * so it's easier to just set this instr to return */
 					if (instructions[i].assembly.startsWith('return')) {

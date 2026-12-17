@@ -7,7 +7,7 @@ import ObjC from '../core/objc.js';
 import Variable from '../core/variable.js';
 import Extra from '../core/extra.js';
 import Syscalls from '../db/syscalls.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 /**
  * Maps a return register to its corresponding size in bits, This is used to
@@ -68,11 +68,11 @@ var _value_at = function(address) {
         try {
             //this is truly an hack
             var bytes = Global().evars.archbits > 32 ? 8 : 4;
-            var p = rizin.read_bytes(Long.from(address, true).value, bytes).reverse().map(function(x) {
+            var p = rizin.read_bytes(Int64.from(address, true), bytes).reverse().map(function(x) {
                 x = x.toString(16);
                 return x.length > 1 ? x : '0' + x;
             }).join('');
-            return Long.from(p, true, 16);
+            return Int64.from(p, true, 16);
         } catch (e) {}
     }
     return null;
@@ -137,7 +137,7 @@ var _get_var_offset = function(name, context) {
         }
     });
 
-    return info && info.storage.type === "stack" ? info.storage.stack_off.low : undefined;
+    return info && info.storage.type === "stack" ? Variable.stackOffset(info.storage) : undefined;
 };
 
 /**
@@ -176,7 +176,7 @@ var _is_jumping_externally = function(instr, instructions) {
     var first_inst = instructions[0];
     var last_inst = instructions[instructions.length - 1];
 
-    return instr.jump && (instr.jump.gt(last_inst) || instr.jump.lt(first_inst.location));
+    return instr.jump && (instr.jump > last_inst.location || instr.jump < first_inst.location);
 };
 
 /**
@@ -187,17 +187,17 @@ var _is_jumping_externally = function(instr, instructions) {
  */
 var _get_jump_instruction = function(instr, instructions) {
     var i, current = instructions.indexOf(instr);
-    if (instr.jump && instr.location.eq(instr.jump)) {
+    if (instr.jump && instr.location == instr.jump) {
         return instr;
-    } else if (instr.jump && instr.location.lt(instr.jump)) {
+    } else if (instr.jump && instr.location < instr.jump) {
         for (i = current + 1; i < instructions.length; i++) {
-            if (instructions[i].location.eq(instr.jump)) {
+            if (instructions[i].location == instr.jump) {
                 return instructions[i];
             }
         }
-    } else if (instr.jump && instr.location.gt(instr.jump)) {
+    } else if (instr.jump && instr.location > instr.jump) {
         for (i = 0; i < current; i++) {
-            if (instructions[i].location.eq(instr.jump)) {
+            if (instructions[i].location == instr.jump) {
                 return instructions[i];
             }
         }
@@ -1008,7 +1008,7 @@ var _standard_mov = function(instr, context, instructions) {
         return Base.write_memory(dst.token, instr.string ? Variable.string(instr.string) : src.token, dst.mem_access, true);
     } else if (src.mem_access) {
         if (src.token.startsWith('0x')) {
-            var v = _value_at(Long.from(src.token, true, 16));
+            var v = _value_at(Int64.from(src.token, true, 16));
             instr.string = Global().xrefs.find_string(v);
             instr.symbol = Global().xrefs.find_symbol(v);
             instr.klass = Global().xrefs.find_class(_value_at(v)) || Global().xrefs.find_class(v);
@@ -1026,7 +1026,7 @@ var _standard_mov = function(instr, context, instructions) {
         return null;
     } else {
         if (src.token.startsWith('str.') && !instr.string) {
-            var sref = Long.from(x86x64.parse(instr.simplified).opd[1].token, true);
+            var sref = Int64.from(x86x64.parse(instr.simplified).opd[1].token, true);
             instr.string = Global().xrefs.find_string(sref);
         }
         if (prev && prev.parsed.mnem == instr.parsed.mnem &&
@@ -1253,7 +1253,7 @@ var _syscall_common = function(instr, instructions, sysinfo, regs) {
         data.instr.valid = false;
         src = data.value;
         src = src.token ? Extra.tryas.int(src.token) : src;
-        if (Long.isLong(src)) {
+        if (Int64.is(src)) {
             src = Variable.number('0x' + src.toString(16));
         }
         regs[i] = src || regs[i];
@@ -2321,7 +2321,7 @@ var _apply_math_x86 = {
             return;
         }
         //_apply_new_assign(instr.parsed.opd[0].token, marker[instr.parsed.opd[0].token]);
-        var value = instr.parsed.opd[1].token.startsWith('0x') ? Long.from(instr.parsed.opd[1].token) : null;
+        var value = instr.parsed.opd[1].token.startsWith('0x') ? Int64.from(instr.parsed.opd[1].token, false) : null;
         marker[instr.parsed.opd[0].token] = {
             value: value,
             instr: instr,

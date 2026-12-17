@@ -10,7 +10,8 @@
  *
  * Each function replaces a rizin command which was executed via `rizin.command`
  * and then decoded from json; the returned objects keep the same field names of
- * the json output of those commands, but every integer is a BigInt.
+ * the json output of those commands, but every 64 bit integer is a BigInt
+ * (unsigned for addresses and sizes, signed for stack offsets).
  */
 
 #include <rz_util/rz_iterator.h>
@@ -49,33 +50,12 @@ static inline JSValue rizin_native_call(JSContext *ctx, int argc, JSValueConst *
 
 /**
  * Converts a javascript value into an unsigned 64 bit integer.
- * Accepts a BigInt, a Number, a numeric String or a Long object (via its `value` field).
+ * Accepts a BigInt or an integer Number.
  */
 static bool js_to_ut64(JSContext *ctx, JSValueConst value, ut64 *result) {
-	if (JS_IsString(value)) {
-		const char *str = JS_ToCString(ctx, value);
-		if (!str) {
-			return false;
-		}
-		bool valid = rz_num_is_valid_input(NULL, str);
-		*result = valid ? rz_num_get_input_value(NULL, str) : 0;
-		JS_FreeCString(ctx, str);
-		if (!valid) {
-			JS_ThrowTypeError(ctx, "invalid number");
-		}
-		return valid;
-	} else if (JS_IsObject(value)) {
-		JSValue inner = JS_GetPropertyStr(ctx, value, "value");
-		if (JS_IsException(inner)) {
-			return false;
-		} else if (!JS_IsBigInt(ctx, inner) && !JS_IsNumber(inner)) {
-			JS_FreeValue(ctx, inner);
-			JS_ThrowTypeError(ctx, "expected a BigInt, a Number or a Long");
-			return false;
-		}
-		bool ret = js_to_ut64(ctx, inner, result);
-		JS_FreeValue(ctx, inner);
-		return ret;
+	if (!JS_IsBigInt(ctx, value) && !JS_IsNumber(value)) {
+		JS_ThrowTypeError(ctx, "expected a BigInt or a Number");
+		return false;
 	}
 	int64_t number = 0;
 	if (JS_ToInt64Ext(ctx, &number, value) < 0) {
@@ -116,7 +96,7 @@ static JSValue js_analysis_bytes(JSContext *ctx, RzCore *core, RzCoreDecodedByte
 	JS_SetPropertyStr(ctx, op, "disasm", JS_NewString(ctx, rz_str_get_null(cdb->disasm)));
 	JS_SetPropertyStr(ctx, op, "type", JS_NewString(ctx, rz_analysis_optype_to_string(aop->type)));
 	if (aop->jump != UT64_MAX) {
-		JS_SetPropertyStr(ctx, op, "jump", JS_NewBigInt64(ctx, aop->jump));
+		js_set_ut64(ctx, op, "jump", aop->jump);
 	}
 	if (aop->fail != UT64_MAX) {
 		js_set_ut64(ctx, op, "fail", aop->fail);
@@ -321,7 +301,7 @@ static JSValue js_function_info(JSContext *ctx, RzAnalysisFunction *fcn) {
 		js_set_string(ctx, object, "calltype", fcn->cc);
 	}
 	if (fcn->type == RZ_ANALYSIS_FCN_TYPE_FCN || fcn->type == RZ_ANALYSIS_FCN_TYPE_SYM) {
-		js_set_ut64(ctx, object, "nargs", rz_analysis_arg_count(fcn));
+		JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt64(ctx, (int64_t)rz_analysis_arg_count(fcn)));
 	}
 	return object;
 }
@@ -827,10 +807,10 @@ RIZIN_NATIVE(read_bytes) {
 		return JS_ThrowRangeError(ctx, "size must be between 1 and %d", JSDEC_READ_BYTES_MAX);
 	}
 
+	// like pxj, unmapped bytes read as 0xff instead of failing.
 	ut8 buffer[JSDEC_READ_BYTES_MAX];
-	if (!rz_io_read_at_mapped(core->io, addr, buffer, (size_t)size)) {
-		return JS_ThrowInternalError(ctx, "cannot read %" PFMT64u " bytes at 0x%" PFMT64x, size, addr);
-	}
+	memset(buffer, 0xff, (size_t)size);
+	rz_io_read_at_mapped(core->io, addr, buffer, (size_t)size);
 	JSValue array = JS_NewArray(ctx);
 	for (ut64 i = 0; i < size; i++) {
 		JS_SetPropertyInt64(ctx, array, (int64_t)i, JS_NewInt32(ctx, buffer[i]));

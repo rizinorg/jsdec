@@ -7,7 +7,7 @@ import CCalls from '../db/c_calls.js';
 import Extra from './extra.js';
 import Variable from './variable.js';
 import Condition from './condition.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 /**
  * Wraps a string with parenthesis.
@@ -452,7 +452,7 @@ export default {
 	/* MEMORY */
 	read_memory: function(pointer, register, bits, is_signed) {
 		var value = (Extra.is.string(register) || Extra.is.number(register)) ? Variable.local(register.toString(), Extra.to.type(bits, is_signed)) : register;
-		var ptr = (Extra.is.number(pointer) || Long.isLong(pointer)) ? Variable.pointer('0x' + pointer.toString(16), Extra.to.type(bits, is_signed)) : pointer;
+		var ptr = (Extra.is.number(pointer) || Int64.is(pointer)) ? Variable.pointer('0x' + pointer.toString(16), Extra.to.type(bits, is_signed)) : pointer;
 		if (Extra.is.string(ptr)) {
 			ptr = Variable.pointer(pointer, Extra.to.type(bits, is_signed));
 		}
@@ -460,7 +460,7 @@ export default {
 	},
 	write_memory: function(pointer, register, bits, is_signed) {
 		var value = (Extra.is.string(register) || Extra.is.number(register)) ? Variable.local(register.toString(), Extra.to.type(bits, is_signed)) : register;
-		var ptr = (Extra.is.number(pointer) || Long.isLong(pointer)) ? Variable.pointer('0x' + pointer.toString(16), Extra.to.type(bits, is_signed)) : pointer;
+		var ptr = (Extra.is.number(pointer) || Int64.is(pointer)) ? Variable.pointer('0x' + pointer.toString(16), Extra.to.type(bits, is_signed)) : pointer;
 		if (Extra.is.string(ptr)) {
 			ptr = Variable.pointer(pointer, Extra.to.type(bits, is_signed));
 		}

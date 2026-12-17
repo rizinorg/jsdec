@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import _call_common from '../db/macros.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 /**
  * Types size
@@ -201,7 +201,7 @@ const _replace = {
 const _tryas = {
 	int: function(x) {
 		try {
-			return Long.from(x.trim(), false, (x.trim().indexOf('0x') == 0 ? 16 : 10));
+			return Int64.from(x.trim(), false, (x.trim().indexOf('0x') == 0 ? 16 : 10));
 		} catch (e) {}
 		return x;
 	}

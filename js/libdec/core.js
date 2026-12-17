@@ -179,7 +179,7 @@ var _session = function(data, arch) {
     Global().context.identAsmSet(max_address + (max_length < this.routine_name.length ? this.routine_name.length : max_length));
     this.instructions = instructions.filter(function(op, p, ops) {
         for (var i = p - 1; i >= 0; i--) {
-            if (ops[i].location.eq(op.location)) {
+            if (ops[i].location == op.location) {
                 return false;
             }
         }

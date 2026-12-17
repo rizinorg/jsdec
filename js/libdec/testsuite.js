@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Long from './long.js';
 import JSONex from './JSONex.js';
 
 function _new_evars(issue) {
@@ -24,8 +23,7 @@ function _new_evars(issue) {
         debug: true,
         file: 'testsuite',
         highlights: false,
-        offset: Long.UZERO,
-        slow: true,
+        offset: 0n,
         theme: 'default',
         annotation: false,
     };
@@ -48,7 +46,7 @@ function _new_data(issue) {
     }
     let bits = issue.archbits || issue.bits || 32;
     if (bits) {
-        // if bits is in the issue then it has been decoded as a Long object.
+        // if bits is in the issue then it has been decoded as a BigInt.
         // to override this is required to be converted to just an integer.
         bits = parseInt(bits.toString());
     }

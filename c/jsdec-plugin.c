@@ -177,7 +177,6 @@ static bool rz_cmd_pdd_init(RzCore *core, void **user) {
 	SETPREF("jsdec.debug", "false", "do not catch exceptions in jsdec.");
 	SETPREF("jsdec.highlight", "default", "highlights the current address.");
 	SETPREF("jsdec.paddr", "false", "if true, all xrefs uses physical addresses compare.");
-	SETPREF("jsdec.slow", "false", "load all the data before to avoid multirequests to rizin.");
 	SETPREF("jsdec.xrefs", "false", "if true, shows all xrefs in the pseudo code.");
 	rz_config_lock(cfg, true);
 

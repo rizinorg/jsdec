@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Long from '../long.js';
 import Utils from './utils.js';
+import Int64 from '../int64.js';
 
 var _compare_search = function(a, b) {
-    if (a.eq(b.offset)) {
+    if (a == b.offset) {
         return 0;
-    } else if (a.lt(b.offset)) {
+    } else if (a < b.offset) {
         return 1;
     }
     return -1;
 };
 
 var _compare_offsets = function(a, b) {
-    return a.offset.lt(b.offset) ? -1 : (a.offset.eq(b.offset) ? 0 : 1);
+    return a.offset < b.offset ? -1 : (a.offset == b.offset ? 0 : 1);
 };
 
 var _compare_name = function(a, b) {
@@ -26,15 +26,17 @@ var create_fcn_data = function(x) {
         return null;
     }
     return {
-        offset: Long.from(x.offset, true),
+        offset: x.offset,
         name: x.name,
         calltype: x.calltype,
-        nargs: x.nargs
+        // a count, not an address: the json data decodes it as BigInt.
+        nargs: x.nargs !== undefined ? Number(x.nargs) : undefined
     };
 };
 
 /*
- * Expects the aflj json as input.
+ * Expects the aflj json as input; when running within rizin
+ * the functions are requested via rizin.function_at(offset).
  */
 export default function(aflj, sort_by_name) {
     this.data = aflj.map(function(x) {
@@ -42,9 +44,8 @@ export default function(aflj, sort_by_name) {
     }).sort(sort_by_name ? _compare_name : _compare_offsets);
 
     this.search = function(offset) {
-        if (!Global().evars.extra.slow && offset) {
-            var x = rizin.function_at(Long.from(offset, true).value);
-            return create_fcn_data(x);
+        if (rizin) {
+            return offset ? create_fcn_data(rizin.function_at(Int64.from(offset, true))) : null;
         }
         return offset ? Utils.search(offset, this.data, _compare_search) : null;
     };

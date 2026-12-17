@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import JSONex from './JSONex.js';
-import Long from './long.js';
 import libdec from './libdec.js';
 
 export default (function() {
@@ -123,22 +122,21 @@ export default (function() {
 				file: rizin.file(),
 				highlights: rizin.config_bool('jsdec.highlight') || has_option(args, '--highlight-current'),
 				json: has_option(args, '--as-json'),
-				offset: Long.from(rizin.offset(), true),
-				slow: rizin.config_bool('jsdec.slow'),
+				offset: rizin.offset(),
 				annotation: has_option(args, '--annotation'),
 			};
 			o.add_comment = function(comment, offset) {
 				if (!comment || comment.length < 1) {
 					return;
 				}
-				rizin.set_comment(Long.from(offset, true).value, comment);
+				rizin.set_comment(offset, comment);
 			};
 			o.add_code_line = function(comment, offset) {
 				if (comment.trim().length < 1) {
 					return;
 				}
 				var line = __line_cnt++;
-				rizin.append_comment(Long.from(offset, true).value, 'jsdec.c:' + line + ' ' + comment.replace(/\n/g, '; ') + ';');
+				rizin.append_comment(offset, 'jsdec.c:' + line + ' ' + comment.replace(/\n/g, '; ') + ';');
 			};
 
 			if (o.extra.ascomment || o.extra.ascodeline) {
@@ -179,16 +177,14 @@ export default (function() {
 			}
 			return o;
 		},
-		data: function(isfast) {
-			if (isfast === undefined) {
-				isfast = !rizin.config_bool('jsdec.slow');
-			}
+		data: function() {
 			this.arch = rizin.config_string('asm.arch');
 			this.bits = rizin.config_int('asm.bits');
 			this.xrefs = {
-				symbols: (isfast ? [] : rizin.symbols()),
-				strings: (isfast ? [] : rizin.strings()),
-				functions: (isfast ? [] : rizin.functions()),
+				// symbols, strings and functions are requested to rizin when needed.
+				symbols: [],
+				strings: [],
+				functions: [],
 				classes: rizin.classes(),
 				arguments: rizin.variables()
 			};

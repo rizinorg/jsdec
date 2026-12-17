@@ -3,7 +3,7 @@
 
 import Condition from './condition.js';
 import Extra from './extra.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 var _printable = function(instr) {
 	return instr.valid && instr.code && instr.code.toString().length > 0;
@@ -20,7 +20,7 @@ var _asm_rizin_view = function(instr, ascodeline) {
 	}
 	if (instr.code && instr.code.composed) {
 		if (instr.cond && instr.jump) {
-			s += (instr.jump.gt(instr.location) ? "if" : "while") + " (" + _conditional(instr.cond) + ") {\n";
+			s += (instr.jump > instr.location ? "if" : "while") + " (" + _conditional(instr.cond) + ") {\n";
 		}
 		for (var i = 0; i < instr.code.composed.length; i++) {
 			s += instr.code.composed[i] + '\n';
@@ -89,10 +89,10 @@ var _instruction = function(data, arch, marker) {
 	this.code = null;
 	this.marker = marker;
 	this.valid = true;
-	this.jump = data.jump ? Long.from(data.jump, true) : null;
+	this.jump = data.jump ? Int64.u64(data.jump) : null;
 	this.type = data.type;
-	this.pointer = (data.ptr && Long.ZERO.lt(data.ptr)) ? data.ptr : null;
-	this.location = Long.from(data.offset, true);
+	this.pointer = (data.ptr && 0n < data.ptr) ? Int64.u64(data.ptr) : null;
+	this.location = Int64.u64(data.offset);
 	this.assembly = data.disasm || data.opcode;
 	this.simplified = data.opcode;
 	this.cpp_type = this.assembly.match(/(class|method|struct)\s[\w:]+(<[\w:<, >]+>)?\s+/);
@@ -168,9 +168,9 @@ _instruction.swap = function(instructions, index_a, index_b) {
 	b.location = a_loc;
 
 
-	if (a.jump && b.location.eq(a.jump)) {
+	if (a.jump && b.location == a.jump) {
 		a.jump = a.location;
-	} else if (b.jump && a.location.eq(b.jump)) {
+	} else if (b.jump && a.location == b.jump) {
 		b.jump = b.location;
 	}
 };

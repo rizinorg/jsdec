@@ -5,7 +5,6 @@
 
 import libdec from './libdec/libdec.js';
 import rzutil from './libdec/rzutil.js';
-import Long from './libdec/long.js';
 import Warning from './libdec/warning.js';
 import Printer from './libdec/printer.js';
 
@@ -59,20 +58,19 @@ function main() {
 
 		if (architecture) {
 			Shared.context = new libdec.context();
-			var current = Long.from(rizin.offset(), true);
+			var current = rizin.offset();
 			if (Shared.evars.extra.allfunctions) {
 				var functions = rizin.functions();
 				functions.forEach(function(x) {
 					if (x.name.startsWith('sym.imp.') || x.name.startsWith('loc.imp.')) {
 						return;
 					}
-					var offset = Long.from(x.offset, true);
-					rizin.seek(offset.value);
-					Shared.context.printLine("", offset);
-					Shared.context.printLine(Shared.printer.theme.comment('/* name: ' + x.name + ' @ 0x' + offset.toString(16) + ' */'), offset);
+					rizin.seek(x.offset);
+					Shared.context.printLine("", x.offset);
+					Shared.context.printLine(Shared.printer.theme.comment('/* name: ' + x.name + ' @ 0x' + x.offset.toString(16) + ' */'), x.offset);
 					decompile_offset(architecture, x.name);
 				});
-				rizin.seek(current.value);
+				rizin.seek(current);
 				var o = Shared.context;
 				Shared.context = new libdec.context();
 				Shared.context.macros = o.macros;

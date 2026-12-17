@@ -5,7 +5,7 @@
 
 import Base from '../core/base.js';
 import Variable from '../core/variable.js';
-import Long from '../long.js';
+import Int64 from '../int64.js';
 
 var sprs = {
 	SPR_MQ: {
@@ -382,18 +382,18 @@ function mask32inv(mb, me) {
 }
 
 var mask64 = function(mb, me) {
-	var value = Long.MAX_U64_VALUE;
+	var value = Int64.UT64_MAX;
 	if (mb == (me + 1)) {
 		return value;
 	}
-	var maskmb = value.shl(mb);
-	var maskme = value.shru(63 - me);
-	return (mb <= me) ? maskmb.and(maskme) : maskmb.or(maskme);
+	var maskmb = Int64.u64(value << BigInt(mb));
+	var maskme = value >> BigInt(63 - me);
+	return (mb <= me) ? (maskmb & maskme) : (maskmb | maskme);
 };
 
 /*
 	var mask64inv = function(mb, me) {
-		return mask64(mb, me).not();
+		return Int64.u64(~mask64(mb, me));
 	};
 */
 var load_bits = function(instr, bits, unsigned) {
@@ -528,7 +528,7 @@ var _rotate_left_and_mask32 = function(dest, src, shift, mask) {
 };
 
 var _rotate_left_and_mask64 = function(dest, src, shift, mask) {
-	if (mask.eq(Long.MAX_U64_VALUE)) {
+	if (mask == Int64.UT64_MAX) {
 		return Base.rotate_left(dest, src, shift.toString(), 64);
 	} else if (shift == 0) {
 		return Base.and(dest, src, '0x' + mask.toString(16));
@@ -609,22 +609,22 @@ var lis64_ppc = function(instr, start, instructions) {
 	];
 	var address = [
 		function(e, addr) {
-			return Long.from(parseInt(e.opd[1]).toString(16) + '0000', false, 16);
+			return Int64.from(parseInt(e.opd[1]).toString(16) + '0000', false, 16);
 		},
 		function(e, addr) {
-			var n = Long.from(parseInt(e.opd[2]).toString(16), false, 16);
+			var n = Int64.from(parseInt(e.opd[2]).toString(16), false, 16);
 			var op = e.mnem.replace(/i/, '');
-			return addr[op](n);
+			return Int64.op(op, addr, n, false);
 		},
 		function(e, addr) {
-			return addr.shl(32);
+			return Int64.s64(addr << 32n);
 		},
 		function(e, addr) {
-			var n = Long.from(parseInt(e.opd[2]).toString(16) + '0000', true, 16);
-			return addr.or(n);
+			var n = Int64.from(parseInt(e.opd[2]).toString(16) + '0000', true, 16);
+			return Int64.s64(addr | n);
 		},
 		function(e, addr) {
-			return addr.or(Long.from(parseInt(e.opd[2]).toString(16), true, 16));
+			return Int64.s64(addr | Int64.from(parseInt(e.opd[2]).toString(16), true, 16));
 		}
 	];
 	var step = 0;
@@ -664,20 +664,20 @@ var vle_imm_check = {
 
 var vle_imm = {
 	"e_add16i": function(e, addr) {
-		var n = Long.from((parseInt(e.opd[2]) >> 0).toString(16), false, 16);
-		return addr.add(n);
+		var n = Int64.from((parseInt(e.opd[2]) >> 0).toString(16), false, 16);
+		return Int64.s64(addr + n);
 	},
 	"se_addi": function(e, addr) {
-		var n = Long.from((parseInt(e.opd[1]) >> 0).toString(16), false, 16);
-		return addr.add(n);
+		var n = Int64.from((parseInt(e.opd[1]) >> 0).toString(16), false, 16);
+		return Int64.s64(addr + n);
 	},
 	"e_or2i": function(e, addr) {
-		var n = Long.from((parseInt(e.opd[1]) >> 0).toString(16), false, 16);
-		return addr.or(n);
+		var n = Int64.from((parseInt(e.opd[1]) >> 0).toString(16), false, 16);
+		return Int64.s64(addr | n);
 	},
 	"e_ori": function(e, addr) {
-		var n = Long.from((parseInt(e.opd[2]) >> 0).toString(16), false, 16);
-		return addr.or(n);
+		var n = Int64.from((parseInt(e.opd[2]) >> 0).toString(16), false, 16);
+		return Int64.s64(addr | n);
 	},
 };
 
@@ -697,7 +697,7 @@ var lis64_vle = function(instr, start, instructions) {
 	];
 	var address = [
 		function(e, addr) {
-			return Long.from(parseInt(e.opd[1]).toString(16) + '0000', false, 16);
+			return Int64.from(parseInt(e.opd[1]).toString(16) + '0000', false, 16);
 		},
 		function(e, addr) {
 			if (e.mnem == 'nop') {
@@ -740,7 +740,7 @@ var _load_address_32_64 = function(start, instructions) {
 };
 
 var _is_jumping_outside = function(instructions, instr) {
-	return instr.jump.lt(instructions[0].location) || instr.jump.gt(instructions[instructions.length - 1].location);
+	return instr.jump < instructions[0].location || instr.jump > instructions[instructions.length - 1].location;
 };
 
 export default {
@@ -1071,7 +1071,7 @@ export default {
 			if (p > -1 &&
 				instructions[p].parsed.mnem == 'lis' &&
 				instructions[p].parsed.opd[0] == instr.parsed.opd[1]) {
-				var v0 = Long.from(instructions[p].parsed.opd[1] + '0000', 16).add(Long.from(instr.parsed.opd[2], 16));
+				var v0 = Int64.u64(Int64.from(instructions[p].parsed.opd[1] + '0000', true) + Int64.from(instr.parsed.opd[2], true));
 				if (instructions[p].parsed.opd[0] == instr.parsed.opd[0]) {
 					instructions[p].valid = false;
 				}
