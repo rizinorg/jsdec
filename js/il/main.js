@@ -448,7 +448,11 @@ class Decompiler {
 				body.push(INDENT + 'goto ' + this.label(block.jump) + ';');
 			}
 		});
-		return ['void ' + this.graph.name + ' (void) {'].concat(body, ['}']);
+		const locals = this.ssa.stackVariables().map(v => INDENT + uint(v.bits) + ' ' + v.name + ';');
+		if (locals.length > 0) {
+			locals.push('');
+		}
+		return ['void ' + this.graph.name + ' (void) {'].concat(locals, body, ['}']);
 	}
 }
 

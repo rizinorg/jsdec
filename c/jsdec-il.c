@@ -651,6 +651,22 @@ RIZIN_NATIVE(il_callee) {
 }
 
 /**
+ * True when the memory is read only: the permissions of the section are used
+ * when there is one, because the maps of the writable segments can be read only.
+ */
+static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	RzBinSection *section = obj ? rz_bin_get_section_at(obj, addr, true) : NULL;
+	if (section) {
+		ut64 end = section->vaddr + section->vsize;
+		return section->is_segment == false && addr + size <= end && (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
+	}
+	RzIOMap *first = rz_io_map_get(core->io, addr);
+	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);
+	return first && first == last && (first->perm & RZ_PERM_R) && !(first->perm & RZ_PERM_W);
+}
+
+/**
  * Returns the value (BigInt) at the address when its memory is mapped and not
  * writable (i.e. literal pools, constant data), otherwise null; size is in bytes.
  */
@@ -663,9 +679,7 @@ RIZIN_NATIVE(il_read_constant) {
 	} else if (size != 1 && size != 2 && size != 4 && size != 8) {
 		return JS_NULL;
 	}
-	RzIOMap *first = rz_io_map_get(core->io, addr);
-	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);
-	if (!first || first != last || (first->perm & RZ_PERM_W) || !(first->perm & RZ_PERM_R)) {
+	if (!il_is_constant_memory(core, addr, size)) {
 		return JS_NULL;
 	}
 	ut8 buffer[8] = { 0 };

@@ -7,7 +7,7 @@
  * Statements:
  *   { kind: 'assign', name, x, bits }          name = x
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, name, args, sp, stack, defs, ret }
+ *   { kind: 'call', target, name, args, hidden, sp, stack, defs, ret }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack
  *   { kind: 'effect', il, uses, defs, cond? } any other effect, printed as it is; a branch
@@ -242,11 +242,14 @@ export default class Lowering {
 		target = target ? clone(target) : null;
 		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
 		const known = info && info.nargs >= 0 && !info.variadic ? info.nargs : -1;
+		const count = this.stackArgs ? 0 : this.argumentsCount(info);
 		this.push({
 			kind: 'call',
 			target,
 			name: info ? info.name : null,
-			args: this.stackArgs ? [] : this.args.slice(0, this.argumentsCount(info)).map(variable),
+			args: this.stackArgs ? [] : this.args.slice(0, count).map(variable),
+			// registers set for the call but not printed (unknown callee): they can hold stack addresses.
+			hidden: this.stackArgs || (info && info.known) ? [] : this.args.slice(count).filter(r => this.defined.has(r)).map(variable),
 			// stack arguments: found later (see SSA), from the stores relative to sp.
 			sp: this.stackArgs ? variable(this.sp) : null,
 			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
@@ -298,6 +301,9 @@ export default class Lowering {
 	 * if (c) { x = a; } else { y = b; } => x = c ? a : x; y = c ? y : b;
 	 */
 	branch(e) {
+		if (this.conditionalStore(e)) {
+			return true;
+		}
 		const values = this.branchValues(e);
 		if (!values) {
 			return false;
@@ -305,6 +311,33 @@ export default class Lowering {
 		values.forEach((x, name) => {
 			this.push({ kind: 'assign', name, x, bits: this.printer.width(x) });
 		});
+		return true;
+	}
+
+	/**
+	 * A branch with a single store on one side (i.e. ARM streq) keeps the old value otherwise:
+	 * if (c) { *k = v; } => *k = c ? v : *k;
+	 */
+	conditionalStore(e) {
+		const single = x => {
+			const list = flatten(x).filter(s => s.op !== 'nop' && s.op !== 'empty');
+			return list.length === 1 ? list[0] : list.length === 0 ? null : undefined;
+		};
+		const t = single(e.t);
+		const f = single(e.f);
+		const isStore = x => !!x && (x.op === 'store' || x.op === 'storew');
+		if (!((isStore(t) && f === null) || (isStore(f) && t === null))) {
+			return false;
+		}
+		const store = t || f;
+		const value = clone(store.value);
+		const bits = store.op === 'store' ? 8 : this.printer.width(value);
+		if (!bits) {
+			return false;
+		}
+		const old = store.op === 'store' ? { op: 'load', mem: store.mem, key: clone(store.key) } : { op: 'loadw', mem: store.mem, key: clone(store.key), bits };
+		const ite = t ? { op: 'ite', cond: clone(e.cond), x: value, y: old } : { op: 'ite', cond: clone(e.cond), x: old, y: value };
+		this.push({ kind: 'store', key: clone(store.key), value: Fold.pure(ite), bits });
 		return true;
 	}
 

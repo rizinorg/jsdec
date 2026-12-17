@@ -14,6 +14,7 @@
 
 import Fold from './fold.js';
 import { clone, isVar, reads } from './lower.js';
+import StackVariables from './stack.js';
 
 const key = (name, ver) => name + '#' + ver;
 
@@ -28,7 +29,11 @@ function roots(s) {
 		case 'store':
 			return [[s, 'key'], [s, 'value']];
 		case 'call':
-			return [[s, 'target']].concat(s.args.map((_, i) => [s.args, i]), s.sp ? [[s, 'sp']] : []);
+			return [[s, 'target']].concat(
+				s.args.map((_, i) => [s.args, i]),
+				(s.hidden || []).map((_, i) => [s.hidden, i]),
+				s.sp ? [[s, 'sp']] : []
+			);
 		case 'effect':
 			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
 		case 'switch':
@@ -46,6 +51,9 @@ function roots(s) {
 function inlineRoots(s) {
 	if (s.kind === 'effect') {
 		return s.cond ? [[s, 'cond']] : [];
+	} else if (s.kind === 'call') {
+		// the hidden registers are not printed.
+		return roots(s).filter(([o]) => o !== s.hidden);
 	}
 	return roots(s);
 }
@@ -57,6 +65,8 @@ function canReceive(s, name, ver) {
 		return false;
 	} else if (s.kind === 'effect') {
 		return !!s.cond && !used(s.uses);
+	} else if (s.kind === 'call') {
+		return !used(s.hidden || []);
 	}
 	return true;
 }
@@ -149,6 +159,17 @@ function decompose(key) {
 	return { base: key, offset: 0n };
 }
 
+// x, x + c, x - c (and their casts): the values which can be a stack address.
+function mayBeAddress(e) {
+	if (e && e.op === 'cast') {
+		e = e.x;
+	}
+	if (e && (e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
+		e = e.x;
+	}
+	return isVar(e);
+}
+
 // cheap boolean comparisons (i.e. the flags)
 function isComparison(e) {
 	return isCheap(e) && ['eq', 'ule', 'ult', 'sle', 'slt', 'inv'].includes(e.op);
@@ -171,6 +192,10 @@ export default class SSA {
 		this.defs = new Map();
 		// stack and frame pointers: their memory is not the one of constant addresses.
 		this.stack = new Set([context.sp, context.bp].filter(x => !!x));
+		this.sp = context.sp;
+		this.stackArgs = !!context.stack_args;
+		this.lr = context.lr;
+		this.ret = context.ret;
 		// size of a stack slot in bytes
 		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
 	}
@@ -214,16 +239,81 @@ export default class SSA {
 	}
 
 	run() {
+		this.construct();
+		this.simplify();
+		if (this.stackArguments()) {
+			this.simplify();
+		}
+		// the stack slots which become variables need their own versions.
+		this.locals = new StackVariables(this, roots, this.sp, this.slot * 8, this.stackArgs).run();
+		if (this.locals.size > 0) {
+			this.construct();
+			this.simplify();
+		}
+		if (this.returns()) {
+			this.construct();
+			this.simplify();
+		}
+		this.used = this.uses();
+	}
+
+	/**
+	 * Jumps to the return address of the function (i.e. restored from the
+	 * stack: var_8 = ra; ... goto *var_8) become returns.
+	 * Returns true when something changed.
+	 */
+	returns() {
+		if (!this.lr) {
+			return false;
+		}
+		const entry = e => isVar(e) && e.name === this.lr && e.ver === 0;
+		const returnAddress = e => {
+			if (e && e.op === 'logand' && e.y && e.y.op === 'bitv') {
+				// the lowest bit selects the instruction set (i.e. arm/thumb)
+				e = e.x;
+			}
+			if (entry(e)) {
+				return true;
+			}
+			const def = isVar(e) ? this.defs.get(key(e.name, e.ver)) : null;
+			return !!def && def.kind === 'assign' && def.name === e.name && entry(def.x);
+		};
+		let changed = false;
+		this.blocks.forEach(b => {
+			if (b.term && b.term.kind === 'goto' && returnAddress(b.term.x)) {
+				b.term = { kind: 'return', x: this.ret ? { op: 'var', name: this.ret, kind: 'global' } : null, op: b.term.op };
+				changed = true;
+			}
+		});
+		return changed;
+	}
+
+	/**
+	 * Builds the SSA form of the statements (again: the versions and the phis are replaced).
+	 */
+	construct() {
+		this.defs = new Map();
+		this.blocks.forEach(b => b.stmts.forEach(s => delete s.vers));
 		this.cfg();
 		this.dominators();
 		this.placePhis();
 		this.rename();
 		this.deadCode();
-		this.simplify();
-		if (this.stackArguments()) {
-			this.simplify();
-		}
-		this.used = this.uses();
+	}
+
+	/**
+	 * Stack variables still used after the simplifications: [{ name, bits }] sorted by name.
+	 */
+	stackVariables() {
+		const names = new Set();
+		this.blocks.forEach(b => b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
+			defsOf(s).forEach(n => names.add(n));
+			roots(s).forEach(([o, k]) => visit(o[k], node => names.add(node.name)));
+		}));
+		return Array.from(this.locals || [])
+			.filter(([name]) => names.has(name))
+			.map(([name, bits]) => ({ name, bits }))
+			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	}
 
 	simplify() {
@@ -542,6 +632,15 @@ export default class SSA {
 			};
 			if (s.kind === 'phi') {
 				s.args.forEach(used);
+			} else if (s.kind === 'call') {
+				inlineRoots(s).forEach(([o, k]) => visit(o[k], used));
+				// the hidden registers matter only when they can hold a stack address.
+				(s.hidden || []).forEach(node => {
+					const def = this.defs.get(key(node.name, node.ver));
+					if (def && (def.kind !== 'assign' || mayBeAddress(def.x))) {
+						mark(def);
+					}
+				});
 			} else {
 				roots(s).forEach(([o, k]) => visit(o[k], used));
 			}
@@ -568,7 +667,9 @@ export default class SSA {
 					continue;
 				}
 				const ver = s.vers[s.name];
-				const list = uses.get(key(s.name, ver)) || [];
+				// a hidden register of a call is a use only when it can hold a stack address.
+				const hidden = u => u.stmt.kind === 'call' && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
+				const list = (uses.get(key(s.name, ver)) || []).filter(u => mayBeAddress(s.x) || !hidden(u));
 				if (this.propagateConstant(s, ver, list)) {
 					changed = true;
 					if (!(uses.get(key(s.name, ver)) || []).some(u => !u.done)) {
