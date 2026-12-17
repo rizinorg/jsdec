@@ -856,6 +856,11 @@ RIZIN_NATIVE(color) {
 
 /* ------------------------------------------------------------------------- */
 
+// natives of the experimental RzIL decompiler (jsdec.il)
+#include "jsdec-il.c"
+
+/* ------------------------------------------------------------------------- */
+
 typedef struct {
 	const char *name;
 	JSCFunction *func;
@@ -885,6 +890,8 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "append_comment", js_rizin_append_comment, 2 },
 	{ "read_value", js_rizin_read_value, 2 },
 	{ "color", js_rizin_color, 1 },
+	{ "il_graph", js_rizin_il_graph, 0 },
+	{ "il_context", js_rizin_il_context, 0 },
 };
 
 /**
