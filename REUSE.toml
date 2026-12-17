@@ -1,0 +1,76 @@
+version = 1
+SPDX-PackageName = "JSDec"
+SPDX-PackageSupplier = "Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-PackageDownloadLocation = "https://github.com/rizinorg/jsdec"
+
+[[annotations]]
+path = ".ci-scripts/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2020 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ".github/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2018-2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ".github/**/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2018-2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "eslint.config.js"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2018-2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ".gitignore"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2017-2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "**.md"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2017-2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "eslint-check.sh"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2018-2019 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "subprojects/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "subprojects/**/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "meson_options.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ".clang-format"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2021 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = "cutter-plugin/CMakeLists.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2024 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>"
+SPDX-License-Identifier = "BSD-3-Clause"
