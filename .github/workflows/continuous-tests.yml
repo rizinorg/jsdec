@@ -34,4 +34,4 @@ jobs:
       - name: Reuse Compliance Check
         uses: fsfe/reuse-action@v6
         with:
-          args: --suppress-deprecation lint
+          args: lint
