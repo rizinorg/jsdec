@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import rzpipe from '../rzpipe.js';
+import Long from '../long.js';
 import Utils from './utils.js';
 
 var _compare = function(a, b) {
@@ -22,7 +22,7 @@ var _str_compare_size = function(a, b) {
 };
 
 var _sanitize = function(x) {
-    return x.paddr || x.vaddr || x.offset;
+    return x.paddr !== undefined || x.vaddr !== undefined || x.offset !== undefined;
 };
 
 var _flag_filter = function(x) {
@@ -45,18 +45,20 @@ var _flag_filter = function(x) {
  */
 export default function(Csj, sort_by_size) {
     this.data = Csj.filter(_sanitize).map(function(x) {
+        var location = Global().evars.honor.paddr ? x.paddr : x.vaddr || x.offset;
+        // x.value is set by rizin.strings(), the old Csj/izj json has base64 strings.
+        var value = x.value !== undefined ? x.value : atob(x.string || x.name);
         return {
-            location: Global().evars.honor.paddr ? x.paddr : x.vaddr || x.offset,
-            value: atob(x.string || x.name).replace(/\\\\/g, '\\')
+            location: location !== undefined ? Long.from(location, true) : location,
+            value: value.replace(/\\\\/g, '\\')
         };
     }).sort(sort_by_size ? _str_compare_size : _str_compare_location);
     this.search = function(address) {
         if (address) {
             if (!Global().evars.extra.slow) {
-                var x = rzpipe.string('Cs.q @ 0x' + address.toString(16));
+                var x = rizin.string_at(Long.from(address, true).value);
                 if (x) {
-                    x = x.substr(1);
-                    return x.substr(0, x.length - 1);
+                    return x;
                 }
             }
             var r = Utils.search(address, this.data, _compare);
@@ -67,11 +69,10 @@ export default function(Csj, sort_by_size) {
     this.search_by_flag = function(flag) {
         if (flag && flag.startsWith('str.')) {
             if (!Global().evars.extra.slow) {
-                var address = rzpipe.string('s @ ' + flag);
-                var x = rzpipe.string('Cs.q @ ' + address.toString(16));
+                var address = rizin.flag_offset(flag);
+                var x = address !== null ? rizin.string_at(address) : null;
                 if (x) {
-                    x = x.substr(1);
-                    return x.substr(0, x.length - 1);
+                    return x;
                 }
             }
             for (var i = 0; i < this.data.length; i++) {

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 import JSONex from './JSONex.js';
@@ -10,13 +10,9 @@ import ColorsInvalid from './colors/invalid.js';
 function initializeColors() {
     const config = {};
     if (rizin) {
-        const raw = rizin.command("ecj");
-        const colors = JSON.parse(raw || "{}");
-        if (colors && typeof colors === 'object' && !Array.isArray(colors)) {
-            Object.keys(colors).forEach(function(key) {
-                config[key] = colors[key];
-            });
-        }
+        ['call', 'num', 'comment', 'flag', 'func_var_type', 'cjmp', 'flow', 'usrcmt'].forEach(function(key) {
+            config[key] = rizin.color(key);
+        });
     }
     return {
         "callname": config['call'] || 'gray',

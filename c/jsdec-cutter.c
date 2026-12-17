@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2024 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2024 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <stdlib.h>
@@ -22,130 +22,7 @@ typedef struct exec_context_t {
 	JSValue shared;
 } ExecContext;
 
-static JSValue js_analysis_bytes(JSContext *ctx, RzCore *core, RzCoreDecodedBytes *cdb) {
-	RzAnalysisOp *aop = &cdb->an_op;
-	JSValue op = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, op, "offset", JS_NewBigUint64(ctx, aop->addr));
-	if (aop->ptr != UT64_MAX) {
-		JS_SetPropertyStr(ctx, op, "ptr", JS_NewBigUint64(ctx, aop->ptr));
-	}
-	if (aop->val != UT64_MAX) {
-		JS_SetPropertyStr(ctx, op, "val", JS_NewBigUint64(ctx, aop->val));
-	}
-	JS_SetPropertyStr(ctx, op, "opcode", JS_NewString(ctx, rz_str_get_null(cdb->opcode)));
-	JS_SetPropertyStr(ctx, op, "disasm", JS_NewString(ctx, rz_str_get_null(cdb->disasm)));
-	JS_SetPropertyStr(ctx, op, "type", JS_NewString(ctx, rz_analysis_optype_to_string(aop->type)));
-	if (aop->jump != UT64_MAX) {
-		JS_SetPropertyStr(ctx, op, "jump", JS_NewBigInt64(ctx, aop->jump));
-	}
-	if (aop->fail != UT64_MAX) {
-		JS_SetPropertyStr(ctx, op, "fail", JS_NewBigUint64(ctx, aop->fail));
-	}
-	const char *comment = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, aop->addr);
-	if (RZ_STR_ISNOTEMPTY(comment)) {
-		JS_SetPropertyStr(ctx, op, "comment", JS_NewString(ctx, comment));
-	}
-	return op;
-}
-
-static JSValue js_analysis_opcodes(JSContext *ctx, RzCore *core) {
-	RzCoreDecodedBytes *cdb;
-	JSValue ops = JS_NewArray(ctx);
-	st64 op_idx = 0;
-
-	RzIterator iter = (RzIterator){ 0 };
-	if (!rz_core_analysis_bytes(core, core->offset, core->block, core->blocksize, 0, &iter)) {
-		return ops;
-	}
-
-	rz_iterator_foreach(&iter, cdb) {
-		if (!cdb || !strcmp(cdb->opcode, "nop")) {
-			continue;
-		}
-		JSValue op = js_analysis_bytes(ctx, core, cdb);
-		JS_SetPropertyInt64(ctx, ops, op_idx, op);
-		op_idx++;
-	}
-	rz_iterator_fini(&iter);
-	return ops;
-}
-
-static JSValue js_function_bbs(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn) {
-	JSValue bbs = JS_NewArray(ctx);
-	RzAnalysisBlock *bbi;
-	void **iter;
-	st64 bbs_idx = 0;
-	ut64 old_offset = core->offset;
-	ut64 old_bsize = core->blocksize;
-	rz_pvector_foreach (fcn->bbs, iter) {
-		bbi = (RzAnalysisBlock *)*iter;
-		rz_core_block_size(core, bbi->size);
-		rz_core_seek(core, bbi->addr, true);
-
-		JSValue bb = JS_NewObject(ctx);
-		JS_SetPropertyStr(ctx, bb, "address", JS_NewBigUint64(ctx, bbi->addr));
-		if (bbi->jump != UT64_MAX) {
-			JS_SetPropertyStr(ctx, bb, "jump", JS_NewBigUint64(ctx, bbi->jump));
-		}
-		if (bbi->fail != UT64_MAX) {
-			JS_SetPropertyStr(ctx, bb, "fail", JS_NewBigUint64(ctx, bbi->fail));
-		}
-		JSValue ops = js_analysis_opcodes(ctx, core);
-		JS_SetPropertyStr(ctx, bb, "ops", ops);
-		JS_SetPropertyInt64(ctx, bbs, bbs_idx, bb);
-		bbs_idx++;
-	}
-	rz_core_block_size(core, old_bsize);
-	rz_core_seek(core, old_offset, true);
-	return bbs;
-}
-
-static JSValue js_command(JSContext *ctx, JSValueConst jsThis, int argc, JSValueConst *argv) {
-	if (argc != 1) {
-		return JS_EXCEPTION;
-	}
-
-	const char *command = JS_ToCString(ctx, argv[0]);
-	if (!command) {
-		return JS_EXCEPTION;
-	}
-
-	ExecContext *ectx = (ExecContext *)JS_GetContextOpaque(ctx);
-	RzCore *core = ectx->core;
-	rz_interrupt_sleep_end(core->intr, ectx->bed);
-
-	char *output = rz_core_cmd_str(core, command);
-	JS_FreeCString(ctx, command);
-	JSValue result = JS_NewString(ctx, output ? output : "");
-	free(output);
-
-	ectx->bed = rz_interrupt_sleep_begin(core->intr);
-	return result;
-}
-
-static JSValue js_graph(JSContext *ctx, JSValueConst jsThis, int argc, JSValueConst *argv) {
-	if (argc != 0) {
-		return JS_EXCEPTION;
-	}
-	ExecContext *ectx = (ExecContext *)JS_GetContextOpaque(ctx);
-	RzCore *core = ectx->core;
-	rz_interrupt_sleep_end(core->intr, ectx->bed);
-
-	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
-	if (!fcn) {
-		ectx->bed = rz_interrupt_sleep_begin(core->intr);
-		return JS_ThrowInternalError(ctx, "Cannot find function at 0x%08" PFMT64x, core->offset);
-	}
-
-	JSValue graph = JS_NewArray(ctx);
-	JSValue object = JS_NewObject(ctx);
-	JS_SetPropertyInt64(ctx, graph, 0, object);
-	JS_SetPropertyStr(ctx, object, "name", JS_NewString(ctx, rz_str_get_null(fcn->name)));
-	JSValue blocks = js_function_bbs(ctx, core, fcn);
-	JS_SetPropertyStr(ctx, object, "blocks", blocks);
-	ectx->bed = rz_interrupt_sleep_begin(core->intr);
-	return graph;
-}
+#include "jsdec-rizin.c"
 
 static JSValue js_console_log(JSContext *ctx, JSValueConst jsThis, int argc, JSValueConst *argv) {
 	ExecContext *ectx = (ExecContext *)JS_GetContextOpaque(ctx);
@@ -187,10 +64,7 @@ static jsdec_t *jsdec_create(ExecContext *ec) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	JSValue rizin = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, global, "rizin", rizin);
-	JS_SetPropertyStr(ctx, rizin, "command", JS_NewCFunction(ctx, js_command, "command", 1));
-	JS_SetPropertyStr(ctx, rizin, "graph", JS_NewCFunction(ctx, js_graph, "graph", 1));
+	jsdec_rizin_register(ctx, global);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);

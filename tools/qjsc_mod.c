@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2024-2025 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2024-2025 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-FileCopyrightText: 2018-2021 Fabrice Bellard
 // SPDX-FileCopyrightText: 2023 Ben Noordhuis
 // SPDX-FileCopyrightText: 2023 Saúl Ibarra Corretgé

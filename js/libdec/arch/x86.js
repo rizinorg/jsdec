@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-FileCopyrightText: 2018-2019 elicn
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -68,7 +68,7 @@ var _value_at = function(address) {
         try {
             //this is truly an hack
             var bytes = Global().evars.archbits > 32 ? 8 : 4;
-            var p = JSON.parse(rizin.command('pxj ' + bytes + ' @ 0x' + address.toString(16)).trim()).reverse().map(function(x) {
+            var p = rizin.read_bytes(Long.from(address, true).value, bytes).reverse().map(function(x) {
                 x = x.toString(16);
                 return x.length > 1 ? x : '0' + x;
             }).join('');

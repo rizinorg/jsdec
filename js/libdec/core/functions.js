@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2017-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import rzpipe from '../rzpipe.js';
+import Long from '../long.js';
 import Utils from './utils.js';
 
 var _compare_search = function(a, b) {
@@ -26,7 +26,7 @@ var create_fcn_data = function(x) {
         return null;
     }
     return {
-        offset: x.offset,
+        offset: Long.from(x.offset, true),
         name: x.name,
         calltype: x.calltype,
         nargs: x.nargs
@@ -37,13 +37,13 @@ var create_fcn_data = function(x) {
  * Expects the aflj json as input.
  */
 export default function(aflj, sort_by_name) {
-    this.data = aflj.sort(sort_by_name ? _compare_name : _compare_offsets).map(function(x) {
+    this.data = aflj.map(function(x) {
         return create_fcn_data(x);
-    });
+    }).sort(sort_by_name ? _compare_name : _compare_offsets);
 
     this.search = function(offset) {
         if (!Global().evars.extra.slow && offset) {
-            var x = rzpipe.json('afij @ 0x' + offset.toString(16), [])[0];
+            var x = rizin.function_at(Long.from(offset, true).value);
             return create_fcn_data(x);
         }
         return offset ? Utils.search(offset, this.data, _compare_search) : null;

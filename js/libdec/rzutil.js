@@ -1,33 +1,15 @@
-// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@libero.it>
+// SPDX-FileCopyrightText: 2018-2023 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
 // SPDX-License-Identifier: BSD-3-Clause
 
-import rzpipe from './rzpipe.js';
 import JSONex from './JSONex.js';
+import Long from './long.js';
 import libdec from './libdec.js';
 
 export default (function() {
 	var __line_cnt = 0;
 
-	function rz_sanitize(value, expected) {
-		return value.length == 0 ? expected : value;
-	}
-
 	function jsdec_sanitize(enable, evar, oldstatus, newstatus) {
-		if (enable) {
-			rizin.command('e ' + evar + '=' + newstatus);
-		} else {
-			rizin.command('e ' + evar + '=' + oldstatus);
-		}
-	}
-
-	function merge_arrays(input) {
-		input = input.replace(/\n/g, ',');
-		var array = '[' + input + ']';
-		return array;
-	}
-
-	function merge_arrays_json(input) {
-		return JSONex.parse(merge_arrays(input));
+		rizin.config_set(evar, enable ? newstatus : oldstatus);
 	}
 
 	var padding = '                   ';
@@ -74,25 +56,18 @@ export default (function() {
 	}
 
 	function print_issue() {
-		var xrefs = rz_sanitize(rzpipe.string('isj'), '[]');
-		var strings = rz_sanitize(rzpipe.string('Cslj'), '[]');
-		var functions = rz_sanitize(rzpipe.string('aflj'), '[]');
-		var classes = rz_sanitize(rzpipe.string('icj'), '[]');
-		var data = JSONex.stringify(rizin.graph());
-		var farguments = rz_sanitize(rzpipe.string('afvlj', true), '{"stack":[],"reg":[]}');
-		var arch = rz_sanitize(rzpipe.string('e asm.arch'), '');
-		var archbits = rz_sanitize(rzpipe.string('e asm.bits'), '32');
-		var database = rz_sanitize(rzpipe.custom('afsj @@i', null, merge_arrays), '[]');
-		console.log('{"name":"issue_' + (new Date()).getTime() +
-			'","arch":"' + arch +
-			'","archbits":' + archbits +
-			',"graph":' + data +
-			',"isj":' + xrefs +
-			',"Csj":' + strings +
-			',"icj":' + classes +
-			',"afvj":' + farguments +
-			',"afcfj":' + database +
-			',"aflj":' + functions + '}');
+		console.log(JSONex.stringify({
+			name: 'issue_' + (new Date()).getTime(),
+			arch: rizin.config_string('asm.arch'),
+			archbits: rizin.config_int('asm.bits'),
+			graph: rizin.graph(),
+			isj: rizin.symbols(),
+			Csj: rizin.strings(),
+			icj: rizin.classes(),
+			afvj: rizin.variables(),
+			afcfj: rizin.signatures(),
+			aflj: rizin.functions(),
+		}));
 	}
 
 	function print_archs() {
@@ -122,49 +97,48 @@ export default (function() {
 		},
 		evars: function(args) {
 			let o = {};
-			o.arch = rzpipe.string('e asm.arch');
-			o.archbits = rzpipe.int('e asm.bits', 32);
+			o.arch = rizin.config_string('asm.arch');
+			o.archbits = rizin.config_int('asm.bits');
 			o.honor = {
-				casts: rzpipe.bool('e jsdec.casts') || has_option(args, '--casts'),
-				assembly: rzpipe.bool('e jsdec.asm') || has_option(args, '--assembly'),
-				blocks: rzpipe.bool('e jsdec.blocks') || has_option(args, '--blocks'),
-				xrefs: rzpipe.bool('e jsdec.xrefs') || has_option(args, '--xrefs'),
-				paddr: rzpipe.bool('e jsdec.paddr') || has_option(args, '--paddr'),
+				casts: rizin.config_bool('jsdec.casts') || has_option(args, '--casts'),
+				assembly: rizin.config_bool('jsdec.asm') || has_option(args, '--assembly'),
+				blocks: rizin.config_bool('jsdec.blocks') || has_option(args, '--blocks'),
+				xrefs: rizin.config_bool('jsdec.xrefs') || has_option(args, '--xrefs'),
+				paddr: rizin.config_bool('jsdec.paddr') || has_option(args, '--paddr'),
 				offsets: has_option(args, '--offsets'),
-				color: rzpipe.int('e scr.color', 0) > 0 || has_option(args, '--colors')
+				color: rizin.config_int('scr.color') > 0 || has_option(args, '--colors')
 			};
 			o.sanitize = {
-				ucase: rzpipe.bool('e asm.ucase'),
-				pseudo: rzpipe.bool('e asm.pseudo'),
-				capitalize: rzpipe.bool('e asm.capitalize'),
-				html: rzpipe.bool('e scr.html'),
-				syntax: rzpipe.string('e asm.syntax'),
+				ucase: rizin.config_bool('asm.ucase'),
+				pseudo: rizin.config_bool('asm.pseudo'),
+				capitalize: rizin.config_bool('asm.capitalize'),
+				html: rizin.config_bool('scr.html'),
+				syntax: rizin.config_string('asm.syntax'),
 			};
 			o.extra = {
 				allfunctions: has_option(args, '--all-functions'),
 				ascodeline: has_option(args, '--as-code-line'),
 				ascomment: has_option(args, '--as-comment'),
-				debug: rzpipe.bool('e jsdec.debug') || has_option(args, '--debug'),
-				file: rzpipe.string('i~^file[1:0]'),
-				highlights: rzpipe.bool('e jsdec.highlight') || has_option(args, '--highlight-current'),
+				debug: rizin.config_bool('jsdec.debug') || has_option(args, '--debug'),
+				file: rizin.file(),
+				highlights: rizin.config_bool('jsdec.highlight') || has_option(args, '--highlight-current'),
 				json: has_option(args, '--as-json'),
-				offset: rzpipe.long('s'),
-				slow: rzpipe.bool('e jsdec.slow'),
+				offset: Long.from(rizin.offset(), true),
+				slow: rizin.config_bool('jsdec.slow'),
 				annotation: has_option(args, '--annotation'),
 			};
 			o.add_comment = function(comment, offset) {
 				if (!comment || comment.length < 1) {
 					return;
 				}
-				rizin.command('CC- @ 0x' + offset.toString(16));
-				rizin.command('CCu base64:' + btoa(comment) + ' @ 0x' + offset.toString(16));
+				rizin.set_comment(Long.from(offset, true).value, comment);
 			};
 			o.add_code_line = function(comment, offset) {
 				if (comment.trim().length < 1) {
 					return;
 				}
 				var line = __line_cnt++;
-				rizin.command('"CL 0x' + offset.toString(16) + ' jsdec.c:' + line + ' ' + comment.replace(/\n/g, '; ').replace(/\\/g, '\\\\').replace(/"/g, '\\"') + ';"');
+				rizin.append_comment(Long.from(offset, true).value, 'jsdec.c:' + line + ' ' + comment.replace(/\n/g, '; ') + ';');
 			};
 
 			if (o.extra.ascomment || o.extra.ascodeline) {
@@ -207,24 +181,21 @@ export default (function() {
 		},
 		data: function(isfast) {
 			if (isfast === undefined) {
-				isfast = !rzpipe.bool('e jsdec.slow');
+				isfast = !rizin.config_bool('jsdec.slow');
 			}
-			this.arch = rzpipe.string('e asm.arch');
-			this.bits = rzpipe.int('e asm.bits', 32);
+			this.arch = rizin.config_string('asm.arch');
+			this.bits = rizin.config_int('asm.bits');
 			this.xrefs = {
-				symbols: (isfast ? [] : rzpipe.json('isj', [])),
-				strings: (isfast ? [] : rzpipe.json('Cslj', [])),
-				functions: (isfast ? [] : rzpipe.json('aflj', [])),
-				classes: rzpipe.json('icj', []),
-				arguments: rzpipe.json('afvlj', {
-					"stack": [],
-					"reg": []
-				})
+				symbols: (isfast ? [] : rizin.symbols()),
+				strings: (isfast ? [] : rizin.strings()),
+				functions: (isfast ? [] : rizin.functions()),
+				classes: rizin.classes(),
+				arguments: rizin.variables()
 			};
 			this.xrefs.arguments.stack = this.xrefs.arguments.stack || [];
 			this.xrefs.arguments.reg = this.xrefs.arguments.reg || [];
 			this.graph = rizin.graph();
-			this.argdb = rzpipe.custom('afsj @@i', null, merge_arrays_json);
+			this.argdb = rizin.signatures();
 		},
 		sanitize: function(enable, evars) {
 			if (!evars) {
@@ -245,7 +216,7 @@ export default (function() {
 				var msg = exception.message + ' (' + exception.name + ')';
 				return 'Exception: ' + msg + '\n' + exception.stack;
 			} else {
-				return '\n\njsdec has crashed (info: ' + rzpipe.string('i~^file[1:0]') + ' @ ' + rzpipe.string('s') + ').\n' +
+				return '\n\njsdec has crashed (info: ' + rizin.file() + ' @ ' + '0x' + rizin.offset().toString(16) + ').\n' +
 					'Please report the bug at https://github.com/rizinorg/jsdec/issues\n' +
 					'Use the option \'--issue\' or the command \'pddi\' to generate \n' +
 					'the needed data for the issue.';
