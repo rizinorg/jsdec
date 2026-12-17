@@ -10,8 +10,6 @@ module.exports = {
             "BigInt": true,
             "Global": true,
             "rizin": true,
-            "atob": true,
-            "btoa": true,
             "unit": true,
             "console": true
         }

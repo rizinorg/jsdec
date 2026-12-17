@@ -22,10 +22,10 @@ Shared.warning = Warning;
 
 function decompile_offset(architecture, fcnname) {
 	var data = new rzutil.data();
-	Shared.argdb = data.argdb;
+	Shared.argdb = data.signatures;
 	// af seems to break renaming.
 	/* asm.pseudo breaks things.. */
-	if (data.graph && data.graph.length > 0) {
+	if (data.graph && data.graph.blocks.length > 0) {
 		var p = new libdec.core.session(data, architecture);
 		var arch_context = architecture.context(data);
 		libdec.core.analysis.pre(p, architecture, arch_context);

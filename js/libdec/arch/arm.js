@@ -201,7 +201,7 @@ var _get_var_offset = function(name, context) {
         }
     });
 
-    return info && info.storage.type === "stack" ? Variable.stackOffset(info.storage) : undefined;
+    return info ? info.stack : undefined;
 };
 
 /**
@@ -293,7 +293,7 @@ var _is_local_var = function(name, context) {
 
 var _is_stack_based_local_var = function(name, context) {
     return context.vars.some(function(v) {
-        return (v.name === name) && v.storage.type === "stack";
+        return (v.name === name) && v.stack !== undefined;
     });
 };
 
@@ -598,7 +598,7 @@ var _call = function(instr, context, instructions) {
             'arm16': _populate_arm_call_args,
             'arm32': _populate_arm_call_args,
             'arm64': _populate_arm64_call_args
-        }[callee.calltype];
+        }[callee.calltype] || (Global().evars.archbits > 32 ? _populate_arm64_call_args : _populate_arm_call_args);
 
         // every non-import callee has a known number of arguments
         // for imported libc functions, get the number of arguments out of a predefined list
@@ -1608,9 +1608,7 @@ var _arm = {
         };
     },
     context: function(data) {
-        var fcnargs = data.xrefs.arguments;
-
-        var vars_args = Array.prototype.concat(fcnargs.stack, fcnargs.reg).map(function(x) {
+        var vars_args = data.variables.map(function(x) {
             if (x.type === 'int' || x.type === 'signed int') {
                 x.type = 'int32_t';
             } else if (x.type === 'unsigned int') {
@@ -1641,9 +1639,9 @@ var _arm = {
         return context.vars.map(function(v) {
             return v.type + ' ' + v.name;
         }).concat(context.args.filter(function(v) {
-            return v.storage.type === "reg";
+            return v.reg !== undefined;
         }).map(function(v) {
-            return v.storage.reg + ' = ' + v.name;
+            return v.reg + ' = ' + v.name;
         }));
     },
     postanalisys: function(instructions, context) {
@@ -1686,15 +1684,17 @@ function _apply_new_assign(register, data) {
     }
 }
 
+/**
+ * Value of the pc register when executing the given instruction:
+ * the instruction address plus 4 in thumb mode or plus 8 in arm mode.
+ */
+var _pc_value = function(instr) {
+    return Int64.u64(instr.location + (Global().evars.archbits == 16 ? 4n : 8n));
+};
+
 var _value_at = function(address) {
-    if (rizin) {
-        //this is truly an hack
-        var bytes = Global().evars.archbits > 32 ? 8 : 4;
-        var p = rizin.read_bytes(Int64.from(address, true), bytes).reverse().map(function(x) {
-            x = x.toString(16);
-            return x.length > 1 ? x : '0' + x;
-        }).join('');
-        return Int64.from(p, true, 16);
+    if (rizin && address !== null) {
+        return rizin.read_value(address, Global().evars.archbits > 32 ? 8 : 4);
     }
     return null;
 };
@@ -1712,12 +1712,16 @@ function _apply_marker_math(instr, context) {
 
 var _apply_math = {
     adrp: function(marker, instr) {
-        if (!instr.parsed.opd[1].match(/(0x)?[a-fA-F\d]+/)) {
+        // the operand can be a flag name (like sym.foo), in which case the
+        // page address is the pointer computed by rizin.
+        var page = instr.parsed.opd[1];
+        var value = /^(0x)?[a-fA-F\d]+$/.test(page) ? Int64.from(page, true, 16) : instr.pointer;
+        if (value === null) {
             return;
         }
         _apply_new_assign(instr.parsed.opd[0], marker[instr.parsed.opd[0]]);
         marker[instr.parsed.opd[0]] = {
-            value: Int64.from(instr.parsed.opd[1], true, 16),
+            value: value,
             instr: instr,
         };
     },
@@ -1794,7 +1798,7 @@ var _apply_math = {
         marker[instr.parsed.opd[0]].instr = instr;
         i.valid = false;
         if (instr.parsed.opd[1] == 'pc') {
-            marker[instr.parsed.opd[0]].value = Int64.u64(v + instr.location + 4n);
+            marker[instr.parsed.opd[0]].value = Int64.u64(v + _pc_value(instr));
         } else {
             var value = Int64.from(parseInt(instr.parsed.opd[2]).toString(16), true, 16);
             marker[instr.parsed.opd[0]].value = Int64.u64(v + value);
@@ -1811,7 +1815,7 @@ var _apply_math = {
         }
         var number, v;
         if (instr.parsed.opd[1][0] == 'pc') {
-            number = Int64.u64(instr.location + BigInt(parseInt(instr.parsed.opd[1][1]) + 4));
+            number = Int64.u64(_pc_value(instr) + BigInt(parseInt(instr.parsed.opd[1][1])));
             v = _value_at(number);
             instr.string = Global().xrefs.find_string(v) || Global().xrefs.find_string(number);
             instr.symbol = Global().xrefs.find_symbol(v) || Global().xrefs.find_symbol(number);

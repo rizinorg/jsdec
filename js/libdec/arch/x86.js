@@ -65,15 +65,7 @@ var _is_xmm = function(op) {
 
 var _value_at = function(address) {
     if (rizin && address) {
-        try {
-            //this is truly an hack
-            var bytes = Global().evars.archbits > 32 ? 8 : 4;
-            var p = rizin.read_bytes(Int64.from(address, true), bytes).reverse().map(function(x) {
-                x = x.toString(16);
-                return x.length > 1 ? x : '0' + x;
-            }).join('');
-            return Int64.from(p, true, 16);
-        } catch (e) {}
+        return rizin.read_value(address, Global().evars.archbits > 32 ? 8 : 4);
     }
     return null;
 };
@@ -114,7 +106,7 @@ var _is_local_var = function(name, context) {
 
 var _is_stack_based_local_var = function(name, context) {
     return context.vars.some(function(v) {
-        return (v.name === name) && (v.storage.type === "stack");
+        return (v.name === name) && v.stack !== undefined;
     });
 };
 
@@ -137,7 +129,7 @@ var _get_var_offset = function(name, context) {
         }
     });
 
-    return info && info.storage.type === "stack" ? Variable.stackOffset(info.storage) : undefined;
+    return info ? info.stack : undefined;
 };
 
 /**
@@ -2219,9 +2211,7 @@ const x86x64 = {
         };
     },
     context: function(data) {
-        var fcnargs = data.xrefs.arguments;
-
-        var vars_args = Array.prototype.concat(fcnargs.stack, fcnargs.reg).map(function(x) {
+        var vars_args = data.variables.map(function(x) {
             if (x.type === 'int' || x.type === 'signed int') {
                 x.type = (Global().evars.archbits < 32) ? 'int16_t' : 'int32_t';
             } else if (x.type === 'unsigned int') {
@@ -2254,9 +2244,9 @@ const x86x64 = {
         return context.vars.map(function(v) {
             return v.type + ' ' + v.name;
         }).concat(context.args.filter(function(v) {
-            return v.storage.type === "reg";
+            return v.reg !== undefined;
         }).map(function(v) {
-            return v.storage.reg + ' = ' + v.name;
+            return v.reg + ' = ' + v.name;
         }));
     },
     globalvars: function(context) {

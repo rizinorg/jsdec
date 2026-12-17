@@ -8,10 +8,11 @@
  * jsdec-cutter.c after both have defined `ExecContext`, which must contain the
  * `RzCore *core` and `void *bed` fields.
  *
- * Each function replaces a rizin command which was executed via `rizin.command`
- * and then decoded from json; the returned objects keep the same field names of
- * the json output of those commands, but every 64 bit integer is a BigInt
- * (unsigned for addresses and sizes, signed for stack offsets).
+ * Each function returns only the data used by jsdec; addresses are unsigned
+ * BigInt values, while counts and stack offsets are Numbers.
+ *
+ * The same objects are dumped by `pddi` and read back by the testsuite (see
+ * js/libdec/testsuite.js), so any change here must be reflected there.
  */
 
 #include <rz_util/rz_iterator.h>
@@ -82,79 +83,116 @@ static void js_array_push(JSContext *ctx, JSValue array, st64 *index, JSValue va
 /* agj: function graph                                                        */
 /* ------------------------------------------------------------------------- */
 
-static JSValue js_analysis_bytes(JSContext *ctx, RzCore *core, RzCoreDecodedBytes *cdb) {
+// "XREF <type>: 0x<addr>" comments, shown when jsdec.xrefs is enabled.
+static JSValue js_op_xrefs(JSContext *ctx, RzCore *core, ut64 addr) {
+	RzList *xrefs = rz_analysis_xrefs_get_to(core->analysis, addr);
+	if (!xrefs || rz_list_empty(xrefs)) {
+		rz_list_free(xrefs);
+		return JS_UNDEFINED;
+	}
+	JSValue array = JS_NewArray(ctx);
+	st64 index = 0;
+	RzListIter *it;
+	RzAnalysisXRef *xref;
+	rz_list_foreach (xrefs, it, xref) {
+		JSValue object = JS_NewObject(ctx);
+		js_set_ut64(ctx, object, "addr", xref->from);
+		js_set_string(ctx, object, "type", rz_analysis_xrefs_type_tostring(xref->type));
+		js_array_push(ctx, array, &index, object);
+	}
+	rz_list_free(xrefs);
+	return array;
+}
+
+static JSValue js_analysis_op(JSContext *ctx, RzCore *core, RzCoreDecodedBytes *cdb) {
 	RzAnalysisOp *aop = &cdb->an_op;
 	JSValue op = JS_NewObject(ctx);
 	js_set_ut64(ctx, op, "offset", aop->addr);
+	js_set_string(ctx, op, "opcode", cdb->opcode);
+	js_set_string(ctx, op, "disasm", cdb->disasm ? cdb->disasm : cdb->opcode);
 	if (aop->ptr != UT64_MAX) {
 		js_set_ut64(ctx, op, "ptr", aop->ptr);
 	}
-	if (aop->val != UT64_MAX) {
-		js_set_ut64(ctx, op, "val", aop->val);
-	}
-	JS_SetPropertyStr(ctx, op, "opcode", JS_NewString(ctx, rz_str_get_null(cdb->opcode)));
-	JS_SetPropertyStr(ctx, op, "disasm", JS_NewString(ctx, rz_str_get_null(cdb->disasm)));
-	JS_SetPropertyStr(ctx, op, "type", JS_NewString(ctx, rz_analysis_optype_to_string(aop->type)));
 	if (aop->jump != UT64_MAX) {
 		js_set_ut64(ctx, op, "jump", aop->jump);
 	}
-	if (aop->fail != UT64_MAX) {
-		js_set_ut64(ctx, op, "fail", aop->fail);
-	}
 	const char *comment = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, aop->addr);
 	if (RZ_STR_ISNOTEMPTY(comment)) {
-		JS_SetPropertyStr(ctx, op, "comment", JS_NewString(ctx, comment));
+		js_set_string(ctx, op, "comment", comment);
+	}
+	JSValue xrefs = js_op_xrefs(ctx, core, aop->addr);
+	if (!JS_IsUndefined(xrefs)) {
+		JS_SetPropertyStr(ctx, op, "xrefs", xrefs);
 	}
 	return op;
 }
 
-static JSValue js_analysis_opcodes(JSContext *ctx, RzCore *core) {
-	RzCoreDecodedBytes *cdb;
+static JSValue js_analysis_ops(JSContext *ctx, RzCore *core) {
 	JSValue ops = JS_NewArray(ctx);
-	st64 op_idx = 0;
-
 	RzIterator iter = (RzIterator){ 0 };
 	if (!rz_core_analysis_bytes(core, core->offset, core->block, core->blocksize, 0, &iter)) {
 		return ops;
 	}
+
+	st64 index = 0;
+	RzCoreDecodedBytes *cdb;
 	rz_iterator_foreach(&iter, cdb) {
-		if (!cdb || !strcmp(cdb->opcode, "nop")) {
+		if (!cdb || !cdb->opcode || !strcmp(cdb->opcode, "nop")) {
 			continue;
 		}
-		js_array_push(ctx, ops, &op_idx, js_analysis_bytes(ctx, core, cdb));
+		js_array_push(ctx, ops, &index, js_analysis_op(ctx, core, cdb));
 	}
 	rz_iterator_fini(&iter);
 	return ops;
 }
 
-static JSValue js_function_bbs(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn) {
-	JSValue bbs = JS_NewArray(ctx);
-	RzAnalysisBlock *bbi;
-	void **iter;
-	st64 bbs_idx = 0;
-	ut64 old_offset = core->offset;
-	ut64 old_bsize = core->blocksize;
-	rz_pvector_foreach (fcn->bbs, iter) {
-		bbi = (RzAnalysisBlock *)*iter;
-		rz_core_block_size(core, bbi->size);
-		rz_core_seek(core, bbi->addr, true);
-
-		JSValue bb = JS_NewObject(ctx);
-		js_set_ut64(ctx, bb, "address", bbi->addr);
-		if (bbi->jump != UT64_MAX) {
-			js_set_ut64(ctx, bb, "jump", bbi->jump);
-		}
-		if (bbi->fail != UT64_MAX) {
-			js_set_ut64(ctx, bb, "fail", bbi->fail);
-		}
-		JS_SetPropertyStr(ctx, bb, "ops", js_analysis_opcodes(ctx, core));
-		js_array_push(ctx, bbs, &bbs_idx, bb);
+static int block_cmp_addr(const void *a, const void *b, void *user) {
+	const RzAnalysisBlock *ba = a;
+	const RzAnalysisBlock *bb = b;
+	if (ba->addr > bb->addr) {
+		return 1;
+	} else if (ba->addr == bb->addr) {
+		return 0;
 	}
-	rz_core_block_size(core, old_bsize);
-	rz_core_seek(core, old_offset, true);
-	return bbs;
+	return -1;
 }
 
+// the blocks are sorted by address, since jsdec expects the instructions to be sorted.
+static JSValue js_function_blocks(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn) {
+	JSValue blocks = JS_NewArray(ctx);
+	RzPVector *sorted = rz_pvector_new(NULL);
+	if (!sorted) {
+		return blocks;
+	}
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		rz_pvector_push(sorted, *it);
+	}
+	rz_pvector_sort(sorted, block_cmp_addr, NULL);
+
+	ut64 old_offset = core->offset;
+	ut64 old_bsize = core->blocksize;
+	st64 index = 0;
+	rz_pvector_foreach (sorted, it) {
+		RzAnalysisBlock *bb = (RzAnalysisBlock *)*it;
+		rz_core_block_size(core, bb->size);
+		rz_core_seek(core, bb->addr, true);
+
+		JSValue block = JS_NewObject(ctx);
+		if (bb->jump != UT64_MAX) {
+			js_set_ut64(ctx, block, "jump", bb->jump);
+		}
+		JS_SetPropertyStr(ctx, block, "ops", js_analysis_ops(ctx, core));
+		js_array_push(ctx, blocks, &index, block);
+	}
+	rz_pvector_free(sorted);
+	rz_core_block_size(core, old_bsize);
+	rz_core_seek(core, old_offset, true);
+	return blocks;
+}
+
+// agj; { name, blocks: [{ jump, ops: [{ offset, opcode, disasm, ptr, jump, comment, xrefs }] }] }
+// with the blocks sorted by address and no duplicated instructions.
 RIZIN_NATIVE(graph) {
 	RIZIN_CHECK_ARGC(0);
 	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
@@ -162,11 +200,9 @@ RIZIN_NATIVE(graph) {
 		return JS_ThrowInternalError(ctx, "Cannot find function at 0x%08" PFMT64x, core->offset);
 	}
 
-	JSValue graph = JS_NewArray(ctx);
-	JSValue object = JS_NewObject(ctx);
-	JS_SetPropertyInt64(ctx, graph, 0, object);
-	JS_SetPropertyStr(ctx, object, "name", JS_NewString(ctx, rz_str_get_null(fcn->name)));
-	JS_SetPropertyStr(ctx, object, "blocks", js_function_bbs(ctx, core, fcn));
+	JSValue graph = JS_NewObject(ctx);
+	js_set_string(ctx, graph, "name", fcn->name);
+	JS_SetPropertyStr(ctx, graph, "blocks", js_function_blocks(ctx, core, fcn));
 	return graph;
 }
 
@@ -289,20 +325,15 @@ RIZIN_NATIVE(file) {
 /* afl/afi: functions                                                         */
 /* ------------------------------------------------------------------------- */
 
-// fields of aflj/afij used by jsdec
-static JSValue js_function_info(JSContext *ctx, RzAnalysisFunction *fcn) {
+// aflj/afij; { offset, name, calltype, nargs }
+static JSValue js_function_info(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn) {
 	JSValue object = JS_NewObject(ctx);
 	js_set_ut64(ctx, object, "offset", fcn->addr);
-	if (fcn->name) {
-		js_set_string(ctx, object, "name", fcn->name);
-	}
-	js_set_ut64(ctx, object, "size", rz_analysis_function_linear_size(fcn));
-	if (fcn->cc) {
-		js_set_string(ctx, object, "calltype", fcn->cc);
-	}
-	if (fcn->type == RZ_ANALYSIS_FCN_TYPE_FCN || fcn->type == RZ_ANALYSIS_FCN_TYPE_SYM) {
-		JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt64(ctx, (int64_t)rz_analysis_arg_count(fcn)));
-	}
+	js_set_string(ctx, object, "name", fcn->name);
+	// imports have no calling convention, but they are called with the default one.
+	js_set_string(ctx, object, "calltype", fcn->cc ? fcn->cc : rz_analysis_cc_default(core->analysis));
+	bool has_args = fcn->type == RZ_ANALYSIS_FCN_TYPE_FCN || fcn->type == RZ_ANALYSIS_FCN_TYPE_SYM;
+	JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt32(ctx, has_args ? rz_analysis_arg_count(fcn) : -1));
 	return object;
 }
 
@@ -332,7 +363,7 @@ RIZIN_NATIVE(functions) {
 	RzListIter *it;
 	RzAnalysisFunction *fcn;
 	rz_list_foreach (sorted, it, fcn) {
-		js_array_push(ctx, array, &index, js_function_info(ctx, fcn));
+		js_array_push(ctx, array, &index, js_function_info(ctx, core, fcn));
 	}
 	rz_list_free(sorted);
 	return array;
@@ -347,7 +378,7 @@ RIZIN_NATIVE(function_at) {
 	}
 	RzList *list = rz_analysis_get_functions_in(core->analysis, addr);
 	RzAnalysisFunction *fcn = list ? rz_list_first_val(list) : NULL;
-	JSValue result = fcn ? js_function_info(ctx, fcn) : JS_NULL;
+	JSValue result = fcn ? js_function_info(ctx, core, fcn) : JS_NULL;
 	rz_list_free(list);
 	return result;
 }
@@ -373,55 +404,19 @@ static RzAnalysisFunction *analysis_get_function_in(RzAnalysis *analysis, ut64 o
 /* afvl: function variables                                                   */
 /* ------------------------------------------------------------------------- */
 
-// Same as rz_analysis_var_storage_dump_pj() in librz/arch/var.c
-static JSValue js_var_storage(JSContext *ctx, const RzAnalysisVar *var, const RzAnalysisVarStorage *storage) {
-	JSValue object = JS_NewObject(ctx);
-	const char *type = rz_analysis_var_storage_type_to_string(storage->type);
-	JS_SetPropertyStr(ctx, object, "type", JS_NewString(ctx, rz_str_get_null(type)));
-	if (!type) {
-		return object;
-	}
-
-	switch (storage->type) {
-	case RZ_ANALYSIS_VAR_STORAGE_STACK:
-		JS_SetPropertyStr(ctx, object, type, JS_NewBigInt64(ctx, storage->stack_off));
-		break;
-	case RZ_ANALYSIS_VAR_STORAGE_REG:
-		js_set_string(ctx, object, type, storage->reg);
-		break;
-	case RZ_ANALYSIS_VAR_STORAGE_COMPOSITE: {
-		JSValue pieces = JS_NewArray(ctx);
-		st64 index = 0;
-		RzAnalysisVarStoragePiece *piece = NULL;
-		rz_vector_foreach(storage->composite, piece) {
-			JSValue element = JS_NewObject(ctx);
-			js_set_ut64(ctx, element, "offset_in_bits", piece->offset_in_bits);
-			js_set_ut64(ctx, element, "size_in_bits", piece->size_in_bits);
-			JS_SetPropertyStr(ctx, element, "storage", js_var_storage(ctx, var, piece->storage));
-			js_array_push(ctx, pieces, &index, element);
-		}
-		JS_SetPropertyStr(ctx, object, type, pieces);
-		break;
-	}
-	case RZ_ANALYSIS_VAR_STORAGE_EVAL_PENDING:
-		if (var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF) {
-			js_set_ut64(ctx, object, type, var->origin.dw_var->offset);
-		}
-		break;
-	default:
-		break;
-	}
-	return object;
-}
-
+// { name, type, arg, stack } or { name, type, arg, reg }
 static JSValue js_variable(JSContext *ctx, RzCore *core, RzAnalysisVar *var) {
 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	char *type = rz_type_as_string(typedb, var->type);
 	JSValue object = JS_NewObject(ctx);
 	js_set_string(ctx, object, "name", var->name);
-	JS_SetPropertyStr(ctx, object, "arg", JS_NewBool(ctx, rz_analysis_var_is_arg(var)));
 	js_set_string(ctx, object, "type", type);
-	JS_SetPropertyStr(ctx, object, "storage", js_var_storage(ctx, var, &var->storage));
+	JS_SetPropertyStr(ctx, object, "arg", JS_NewBool(ctx, rz_analysis_var_is_arg(var)));
+	if (var->storage.type == RZ_ANALYSIS_VAR_STORAGE_STACK) {
+		JS_SetPropertyStr(ctx, object, "stack", JS_NewInt64(ctx, var->storage.stack_off));
+	} else {
+		js_set_string(ctx, object, "reg", var->storage.reg);
+	}
 	free(type);
 	return object;
 }
@@ -435,48 +430,37 @@ static int var_comparator(const void *a, const void *b, void *user) {
 	return rz_analysis_var_storage_cmp(&va->storage, &vb->storage);
 }
 
-// afvlj; each storage type with variables is a key of the returned object.
+static void js_variables_push(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn, RzAnalysisVarStorageType kind, JSValue array, st64 *index) {
+	RzList *list = rz_analysis_var_list(fcn, kind);
+	if (!list) {
+		return;
+	}
+	rz_list_sort(list, var_comparator, NULL);
+	RzListIter *it;
+	RzAnalysisVar *var;
+	rz_list_foreach (list, it, var) {
+		js_array_push(ctx, array, index, js_variable(ctx, core, var));
+	}
+	rz_list_free(list);
+}
+
+// afvlj; the stack variables (sorted by offset) followed by the register ones.
 RIZIN_NATIVE(variables) {
 	RIZIN_CHECK_ARGC(0);
-	JSValue object = JS_NewObject(ctx);
+	JSValue array = JS_NewArray(ctx);
 	RzAnalysisFunction *fcn = analysis_get_function_in(core->analysis, core->offset);
 	if (!fcn) {
-		return object;
+		return array;
 	}
-
-	for (RzAnalysisVarStorageType kind = 0; kind <= RZ_ANALYSIS_VAR_STORAGE_EVAL_PENDING; ++kind) {
-		RzList *list = rz_analysis_var_list(fcn, kind);
-		if (!list || rz_list_empty(list)) {
-			rz_list_free(list);
-			continue;
-		}
-		rz_list_sort(list, var_comparator, NULL);
-
-		JSValue vars = JS_NewArray(ctx);
-		st64 index = 0;
-		RzListIter *it;
-		RzAnalysisVar *var;
-		rz_list_foreach (list, it, var) {
-			js_array_push(ctx, vars, &index, js_variable(ctx, core, var));
-		}
-		JS_SetPropertyStr(ctx, object, rz_analysis_var_storage_type_to_string(kind), vars);
-		rz_list_free(list);
-	}
-	return object;
+	st64 index = 0;
+	js_variables_push(ctx, core, fcn, RZ_ANALYSIS_VAR_STORAGE_STACK, array, &index);
+	js_variables_push(ctx, core, fcn, RZ_ANALYSIS_VAR_STORAGE_REG, array, &index);
+	return array;
 }
 
 /* ------------------------------------------------------------------------- */
-/* afs @@i: signatures of the imported functions                              */
+/* afs @@ii: signatures of the imported functions                             */
 /* ------------------------------------------------------------------------- */
-
-// Same as the RZ_IPI rz_analysis_fcn_sig_arg_var() in librz/arch/var.c
-static RzAnalysisVar *analysis_fcn_sig_arg_var(RzAnalysisFunction *fcn, const char *name, const RzType *type) {
-	if (!name || !type) {
-		return NULL;
-	}
-	RzAnalysisVar *var = rz_analysis_function_get_var_byname(fcn, name);
-	return var && var->type && rz_analysis_var_is_arg(var) && rz_types_equal(var->type, type) ? var : NULL;
-}
 
 /**
  * Same as rz_analysis_function_get_arg_count() in librz/arch/fcn.c,
@@ -496,51 +480,7 @@ static int analysis_function_get_arg_count(RzAnalysis *analysis, RzAnalysisFunct
 	return argc;
 }
 
-// Same as function_json(fcn, true) in librz/arch/fcn.c, used by afsj
-static JSValue js_function_signature(JSContext *ctx, RzAnalysisFunction *fcn) {
-	RzAnalysis *analysis = fcn->analysis;
-	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
-	RzType *ret_type = rz_type_func_ret(typedb, fcn->name);
-	char *ret_type_str = ret_type ? rz_type_as_string(typedb, ret_type) : NULL;
-	int argc = analysis_function_get_arg_count(analysis, fcn);
-
-	JSValue object = JS_NewObject(ctx);
-	js_set_string(ctx, object, "name", fcn->name);
-	JS_SetPropertyStr(ctx, object, "noreturn", JS_NewBool(ctx, rz_analysis_noreturn_at_addr(analysis, fcn->addr)));
-	js_set_string(ctx, object, "ret", ret_type_str ? ret_type_str : "void");
-	if (fcn->cc) {
-		js_set_string(ctx, object, "cc", fcn->cc);
-	}
-	free(ret_type_str);
-
-	JSValue args = JS_NewArray(ctx);
-	st64 index = 0;
-	for (int i = 0; i < argc; i++) {
-		JSValue arg = JS_NewObject(ctx);
-		const char *arg_name = rz_type_func_args_name(typedb, fcn->name, i);
-		RzType *arg_type = rz_type_func_args_type(typedb, fcn->name, i);
-		char *arg_type_str = rz_type_as_string(typedb, arg_type);
-		js_set_string(ctx, arg, "name", arg_name);
-		js_set_string(ctx, arg, "type", arg_type_str);
-		free(arg_type_str);
-
-		char reg_role[32];
-		rz_strf(reg_role, "A%d", i);
-		const char *cc_arg = rz_reg_get_name(rz_analysis_get_reg(analysis), rz_reg_get_name_idx(reg_role));
-		if (cc_arg) {
-			js_set_string(ctx, arg, "cc", cc_arg);
-		}
-		RzAnalysisVar *var = analysis_fcn_sig_arg_var(fcn, arg_name, arg_type);
-		if (var) {
-			JS_SetPropertyStr(ctx, arg, "storage", js_var_storage(ctx, var, &var->storage));
-		}
-		js_array_push(ctx, args, &index, arg);
-	}
-	JS_SetPropertyStr(ctx, object, "args", args);
-	return object;
-}
-
-// afsj @@i; one signature per imported symbol that has a function.
+// afsj @@ii; { name, nargs } of every imported symbol that has a function.
 RIZIN_NATIVE(signatures) {
 	RIZIN_CHECK_ARGC(0);
 	JSValue array = JS_NewArray(ctx);
@@ -561,7 +501,10 @@ RIZIN_NATIVE(signatures) {
 		if (!fcn) {
 			continue;
 		}
-		js_array_push(ctx, array, &index, js_function_signature(ctx, fcn));
+		JSValue object = JS_NewObject(ctx);
+		js_set_string(ctx, object, "name", fcn->name);
+		JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt32(ctx, analysis_function_get_arg_count(core->analysis, fcn)));
+		js_array_push(ctx, array, &index, object);
 	}
 	return array;
 }
@@ -570,78 +513,130 @@ RIZIN_NATIVE(signatures) {
 /* is: symbols                                                                */
 /* ------------------------------------------------------------------------- */
 
-// Same as is_in_symbol_range() in librz/core/cbin.c
-static bool is_in_symbol_range(ut64 sym_addr, ut64 sym_size, ut64 addr) {
-	if (addr == sym_addr && sym_size == 0) {
-		return true;
+/**
+ * Rank of a symbol when more than one symbol is at the same address: functions
+ * and objects are preferred to the other symbols, while sections and files are
+ * never used.
+ */
+static ut32 symbol_rank(const RzBinSymbol *symbol) {
+	if (!symbol->name) {
+		return 0;
+	} else if (!symbol->type) {
+		return 1;
+	} else if (!strcmp(symbol->type, RZ_BIN_TYPE_SECTION_STR) || !strcmp(symbol->type, RZ_BIN_TYPE_FILE_STR)) {
+		return 0;
+	} else if (!strcmp(symbol->type, RZ_BIN_TYPE_FUNC_STR) || !strcmp(symbol->type, RZ_BIN_TYPE_OBJECT_STR)) {
+		return 2;
 	}
-	if (sym_size == 0) {
-		return false;
-	}
-	return RZ_BETWEEN(sym_addr, addr, sym_addr + sym_size - 1);
+	return 1;
+}
+
+// symbol name, preferring the demangled one; the caller frees it.
+static char *symbol_name(RzBinSymbol *symbol, bool demangle) {
+	RzBinSymNames sn = { 0 };
+	rz_core_sym_name_init(&sn, symbol, demangle);
+	char *name = rz_str_dup(RZ_STR_ISNOTEMPTY(sn.demname) ? sn.demname : sn.symbolname);
+	rz_core_sym_name_fini(&sn);
+	return name;
+}
+
+static ut64 symbol_vaddr(RzCore *core, RzBinObject *obj, RzBinSymbol *symbol) {
+	bool va = core->io->va || core->bin->is_debugger;
+	return va ? rz_bin_object_get_vaddr(obj, symbol->paddr, symbol->vaddr) : symbol->paddr;
 }
 
 /**
- * isj (no argument) or is.j @ <addr> (one argument); same logic as
- * symbols_print() in librz/core/cbin.c
+ * isj; { name, vaddr, paddr } of the symbol chosen for each virtual address
+ * (see symbol_rank()), so that each address has at most one symbol.
  */
 RIZIN_NATIVE(symbols) {
-	if (argc > 1) {
-		return JS_ThrowTypeError(ctx, "expected at most 1 argument, got %d", argc);
-	}
-	ut64 filter = UT64_MAX;
-	if (argc == 1 && !js_to_ut64(ctx, argv[0], &filter)) {
-		return JS_EXCEPTION;
-	}
-
+	RIZIN_CHECK_ARGC(0);
 	JSValue array = JS_NewArray(ctx);
-	RzBinFile *bf = rz_bin_cur(core->bin);
-	RzBinObject *obj = bf ? bf->o : NULL;
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
 	const RzPVector *symbols = obj ? rz_bin_object_get_symbols(obj) : NULL;
-	if (!symbols) {
+	HtUP *best = symbols ? ht_up_new(NULL, NULL) : NULL;
+	if (!best) {
 		return array;
 	}
-	bool va = core->io->va || core->bin->is_debugger;
-	bool demangle = rz_config_get_b(core->config, "bin.demangle");
 
-	st64 index = 0;
 	void **it;
 	rz_pvector_foreach (symbols, it) {
 		RzBinSymbol *symbol = *it;
-		if (!symbol->name) {
+		ut32 rank = symbol_rank(symbol);
+		if (!rank) {
 			continue;
 		}
-		ut64 addr = va ? rz_bin_object_get_vaddr(obj, symbol->paddr, symbol->vaddr) : symbol->paddr;
-		if (filter != UT64_MAX &&
-			!is_in_symbol_range(symbol->paddr, symbol->size, filter) &&
-			!is_in_symbol_range(addr, symbol->size, filter)) {
-			continue;
+		ut64 vaddr = symbol_vaddr(core, obj, symbol);
+		RzBinSymbol *current = ht_up_find(best, vaddr, NULL);
+		if (!current || symbol_rank(current) < rank) {
+			ht_up_update(best, vaddr, symbol);
 		}
+	}
 
-		RzBinSymNames sn = { 0 };
-		rz_core_sym_name_init(&sn, symbol, demangle);
+	bool demangle = rz_config_get_b(core->config, "bin.demangle");
+	st64 index = 0;
+	rz_pvector_foreach (symbols, it) {
+		RzBinSymbol *symbol = *it;
+		ut64 vaddr = symbol_vaddr(core, obj, symbol);
+		if (ht_up_find(best, vaddr, NULL) != symbol) {
+			continue;
+		}
+		char *name = symbol_name(symbol, demangle);
 		JSValue object = JS_NewObject(ctx);
-		js_set_string(ctx, object, "name", sn.symbolname);
-		if (sn.demname) {
-			js_set_string(ctx, object, "demname", sn.demname);
-		}
-		if (addr != UT64_MAX) {
-			js_set_ut64(ctx, object, "vaddr", addr);
-		}
-		if (symbol->paddr != UT64_MAX) {
-			js_set_ut64(ctx, object, "paddr", symbol->paddr);
-		}
-		rz_core_sym_name_fini(&sn);
+		js_set_string(ctx, object, "name", name);
+		js_set_ut64(ctx, object, "vaddr", vaddr);
+		js_set_ut64(ctx, object, "paddr", symbol->paddr);
+		free(name);
 		js_array_push(ctx, array, &index, object);
 	}
+	ht_up_free(best);
 	return array;
+}
+
+/**
+ * Returns the name of the symbol at the address (physical when the second
+ * argument is true) or null; when more than one symbol is at the address the
+ * one chosen by symbol_rank() is used, like for symbols().
+ */
+RIZIN_NATIVE(symbol_at) {
+	RIZIN_CHECK_ARGC(2);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	bool physical = JS_ToBool(ctx, argv[1]);
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	const RzPVector *symbols = obj ? rz_bin_object_get_symbols(obj) : NULL;
+	if (!symbols || addr == UT64_MAX) {
+		return JS_NULL;
+	}
+
+	RzBinSymbol *found = NULL;
+	ut32 found_rank = 0;
+	void **it;
+	rz_pvector_foreach (symbols, it) {
+		RzBinSymbol *symbol = *it;
+		ut64 location = physical ? symbol->paddr : symbol_vaddr(core, obj, symbol);
+		ut32 rank = location == addr ? symbol_rank(symbol) : 0;
+		if (rank > found_rank) {
+			found = symbol;
+			found_rank = rank;
+		}
+	}
+	if (!found) {
+		return JS_NULL;
+	}
+	char *name = symbol_name(found, rz_config_get_b(core->config, "bin.demangle"));
+	JSValue result = JS_NewString(ctx, rz_str_get(name));
+	free(name);
+	return result;
 }
 
 /* ------------------------------------------------------------------------- */
 /* ic: classes                                                                */
 /* ------------------------------------------------------------------------- */
 
-// icj
+// icj; { name, offset }
 RIZIN_NATIVE(classes) {
 	RIZIN_CHECK_ARGC(0);
 	JSValue array = JS_NewArray(ctx);
@@ -656,8 +651,8 @@ RIZIN_NATIVE(classes) {
 	rz_pvector_foreach (classes, it) {
 		RzBinClass *klass = *it;
 		JSValue object = JS_NewObject(ctx);
-		js_set_string(ctx, object, "classname", klass->name);
-		js_set_ut64(ctx, object, "addr", klass->addr);
+		js_set_string(ctx, object, "name", klass->name);
+		js_set_ut64(ctx, object, "offset", klass->addr);
 		js_array_push(ctx, array, &index, object);
 	}
 	return array;
@@ -698,10 +693,7 @@ static bool meta_in_current_space(RzCore *core, RzAnalysisMetaItem *mi) {
 	return !mi->space || mi->space == rz_spaces_current(spaces);
 }
 
-/**
- * Cslj; `value` holds the string as it is stored in the metadata
- * (Cslj stores it base64 encoded in `name`).
- */
+// Cslj; { offset, value } where value is escaped like string_at() returns it.
 RIZIN_NATIVE(strings) {
 	RIZIN_CHECK_ARGC(0);
 	JSValue array = JS_NewArray(ctx);
@@ -713,10 +705,16 @@ RIZIN_NATIVE(strings) {
 		if (item->type != RZ_META_TYPE_STRING || RZ_STR_ISEMPTY(item->str) || !meta_in_current_space(core, item)) {
 			continue;
 		}
+		char *value = meta_string_escape(core, item);
+		if (RZ_STR_ISEMPTY(value)) {
+			free(value);
+			continue;
+		}
 		RzIntervalNode *node = rz_interval_tree_iter_get(&it);
 		JSValue object = JS_NewObject(ctx);
 		js_set_ut64(ctx, object, "offset", node->start);
-		js_set_string(ctx, object, "value", item->str);
+		js_set_string(ctx, object, "value", value);
+		free(value);
 		js_array_push(ctx, array, &index, object);
 	}
 	return array;
@@ -794,35 +792,32 @@ RIZIN_NATIVE(append_comment) {
 /* px: memory                                                                 */
 /* ------------------------------------------------------------------------- */
 
-#define JSDEC_READ_BYTES_MAX 0x1000
-
-// pxj <size> @ <addr>; returns an array of numbers.
-RIZIN_NATIVE(read_bytes) {
+/**
+ * pv<size> @ <addr>; reads an unsigned integer of 1, 2, 4 or 8 bytes with the
+ * configured endianness; like px, unmapped bytes read as 0xff.
+ */
+RIZIN_NATIVE(read_value) {
 	RIZIN_CHECK_ARGC(2);
 	ut64 addr = 0;
 	ut64 size = 0;
 	if (!js_to_ut64(ctx, argv[0], &addr) || !js_to_ut64(ctx, argv[1], &size)) {
 		return JS_EXCEPTION;
-	} else if (size < 1 || size > JSDEC_READ_BYTES_MAX) {
-		return JS_ThrowRangeError(ctx, "size must be between 1 and %d", JSDEC_READ_BYTES_MAX);
+	} else if (size != 1 && size != 2 && size != 4 && size != 8) {
+		return JS_ThrowRangeError(ctx, "size must be 1, 2, 4 or 8");
 	}
 
-	// like pxj, unmapped bytes read as 0xff instead of failing.
-	ut8 buffer[JSDEC_READ_BYTES_MAX];
-	memset(buffer, 0xff, (size_t)size);
+	ut8 buffer[8];
+	memset(buffer, 0xff, sizeof(buffer));
 	rz_io_read_at_mapped(core->io, addr, buffer, (size_t)size);
-	JSValue array = JS_NewArray(ctx);
-	for (ut64 i = 0; i < size; i++) {
-		JS_SetPropertyInt64(ctx, array, (int64_t)i, JS_NewInt32(ctx, buffer[i]));
-	}
-	return array;
+	bool big_endian = rz_config_get_b(core->config, "cfg.bigendian");
+	return JS_NewBigUint64(ctx, rz_read_ble(buffer, big_endian, (int)(size * 8)));
 }
 
 /* ------------------------------------------------------------------------- */
 /* ec: colors                                                                 */
 /* ------------------------------------------------------------------------- */
 
-// ecj, for a single palette entry: { rgb: [r, g, b] }
+// ecj, for a single palette entry: [r, g, b]
 RIZIN_NATIVE(color) {
 	RIZIN_CHECK_ARGC(1);
 	const char *key = JS_ToCString(ctx, argv[0]);
@@ -836,9 +831,7 @@ RIZIN_NATIVE(color) {
 	JS_SetPropertyInt64(ctx, rgb, 0, JS_NewInt32(ctx, color.r));
 	JS_SetPropertyInt64(ctx, rgb, 1, JS_NewInt32(ctx, color.g));
 	JS_SetPropertyInt64(ctx, rgb, 2, JS_NewInt32(ctx, color.b));
-	JSValue object = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, object, "rgb", rgb);
-	return object;
+	return rgb;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -863,13 +856,14 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "function_at", js_rizin_function_at, 1 },
 	{ "variables", js_rizin_variables, 0 },
 	{ "signatures", js_rizin_signatures, 0 },
-	{ "symbols", js_rizin_symbols, 1 },
+	{ "symbols", js_rizin_symbols, 0 },
+	{ "symbol_at", js_rizin_symbol_at, 2 },
 	{ "classes", js_rizin_classes, 0 },
 	{ "strings", js_rizin_strings, 0 },
 	{ "string_at", js_rizin_string_at, 1 },
 	{ "set_comment", js_rizin_set_comment, 2 },
 	{ "append_comment", js_rizin_append_comment, 2 },
-	{ "read_bytes", js_rizin_read_bytes, 2 },
+	{ "read_value", js_rizin_read_value, 2 },
 	{ "color", js_rizin_color, 1 },
 };
 

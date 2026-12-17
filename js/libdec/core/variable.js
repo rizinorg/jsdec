@@ -181,14 +181,4 @@ export default {
     newarray: function(type, size, init) {
         return Objects.array(type, size, true, null, init);
     },
-    /**
-     * Returns the offset (as a signed Number) of a rizin stack variable storage;
-     * rizin uses the `stack` key, older issue files use `stack_off`.
-     * @param {Object} storage - The `storage` object of a variable (see rizin.variables())
-     * @returns {number|undefined}
-     */
-    stackOffset: function(storage) {
-        var offset = storage.stack !== undefined ? storage.stack : storage.stack_off;
-        return offset === undefined ? undefined : Number(Int64.s64(offset));
-    },
 };

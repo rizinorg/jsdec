@@ -58,14 +58,14 @@ export default (function() {
 		console.log(JSONex.stringify({
 			name: 'issue_' + (new Date()).getTime(),
 			arch: rizin.config_string('asm.arch'),
-			archbits: rizin.config_int('asm.bits'),
+			bits: rizin.config_int('asm.bits'),
 			graph: rizin.graph(),
-			isj: rizin.symbols(),
-			Csj: rizin.strings(),
-			icj: rizin.classes(),
-			afvj: rizin.variables(),
-			afcfj: rizin.signatures(),
-			aflj: rizin.functions(),
+			symbols: rizin.symbols(),
+			strings: rizin.strings(),
+			classes: rizin.classes(),
+			variables: rizin.variables(),
+			signatures: rizin.signatures(),
+			functions: rizin.functions(),
 		}));
 	}
 
@@ -177,21 +177,20 @@ export default (function() {
 			}
 			return o;
 		},
+		/**
+		 * Same layout of the testsuite data (see testsuite.js); symbols, strings
+		 * and functions are requested to rizin only when needed.
+		 */
 		data: function() {
 			this.arch = rizin.config_string('asm.arch');
 			this.bits = rizin.config_int('asm.bits');
-			this.xrefs = {
-				// symbols, strings and functions are requested to rizin when needed.
-				symbols: [],
-				strings: [],
-				functions: [],
-				classes: rizin.classes(),
-				arguments: rizin.variables()
-			};
-			this.xrefs.arguments.stack = this.xrefs.arguments.stack || [];
-			this.xrefs.arguments.reg = this.xrefs.arguments.reg || [];
 			this.graph = rizin.graph();
-			this.argdb = rizin.signatures();
+			this.symbols = [];
+			this.strings = [];
+			this.classes = rizin.classes();
+			this.variables = rizin.variables();
+			this.signatures = rizin.signatures();
+			this.functions = [];
 		},
 		sanitize: function(enable, evars) {
 			if (!evars) {

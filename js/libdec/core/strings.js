@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Utils from './utils.js';
-import Int64 from '../int64.js';
 
 var _compare = function(a, b) {
     if (a == b.location) {
@@ -21,10 +20,6 @@ var _str_compare_size = function(a, b) {
     return a.value < b.value ? -1 : (a.value == b.value ? 0 : 1);
 };
 
-var _sanitize = function(x) {
-    return x.paddr !== undefined || x.vaddr !== undefined || x.offset !== undefined;
-};
-
 var _flag_filter = function(x) {
     var ch = x.charAt(0);
     if ((ch >= 'a'.charAt(0) && ch <= 'z'.charAt(0)) || (ch >= 'A'.charAt(0) && ch <= 'Z'.charAt(0)) || (ch >= '0'.charAt(0) && ch <= '9'.charAt(0))) {
@@ -41,22 +36,20 @@ var _flag_filter = function(x) {
 };
 
 /*
- * Expects the Csj json as input; when running within rizin
- * the strings are requested via rizin.string_at(address).
+ * Expects the rizin.strings() data as input ({ offset, value }); when running
+ * within rizin the strings are requested via rizin.string_at(address).
  */
-export default function(Csj, sort_by_size) {
-    this.data = Csj.filter(_sanitize).map(function(x) {
-        // x.value is set by rizin.strings(), the old Csj/izj json has base64 strings.
-        var value = x.value !== undefined ? x.value : atob(x.string || x.name);
+export default function(strings, sort_by_size) {
+    this.data = strings.map(function(x) {
         return {
-            location: Global().evars.honor.paddr ? x.paddr : x.vaddr || x.offset,
-            value: value.replace(/\\\\/g, '\\')
+            location: x.offset,
+            value: x.value
         };
     }).sort(sort_by_size ? _str_compare_size : _str_compare_location);
     this.search = function(address) {
         if (address) {
             if (rizin) {
-                return rizin.string_at(Int64.from(address, true));
+                return rizin.string_at(address);
             }
             var r = Utils.search(address, this.data, _compare);
             return r ? r.value : null;

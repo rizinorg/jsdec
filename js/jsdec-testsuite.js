@@ -10,13 +10,13 @@ function main() {
         const test = new TestSuite();
         var Shared = Global();
         Shared.evars = test.evars;
-        Shared.argdb = test.data.argdb;
+        Shared.argdb = test.data.signatures;
         Shared.printer = new Printer();
         Shared.context = new libdec.context();
         var architecture = libdec.archs[Shared.evars.arch];
         // af seems to break renaming.
         /* asm.pseudo breaks things.. */
-        if (test.data.graph && test.data.graph.length > 0) {
+        if (test.data.graph.blocks.length > 0) {
             var p = new libdec.core.session(test.data, architecture, Shared.evars);
             var arch_context = architecture.context(test.data);
             libdec.core.analysis.pre(p, architecture, arch_context);

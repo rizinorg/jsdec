@@ -56,7 +56,6 @@ function _match_annotation(regex, line, callback) {
 export default {
     context: function() {
         var arch = rizin.config_string('asm.arch');
-        var variables = rizin.variables();
         return {
             comment: false,
             arch: arch,
@@ -68,7 +67,7 @@ export default {
                     name: x.name
                 };
             }),
-            variables: arch == "dalvik" ? [] : Array.prototype.concat(variables.stack || [], variables.reg || [])
+            variables: arch == "dalvik" ? [] : rizin.variables()
         };
     },
     parse: function(current, line, context) {
@@ -145,7 +144,7 @@ export default {
             }
             pos = line.str.search(new RegExp('\\b' + it.name + '\\b'));
             if (pos >= 0 && !(pos >= string_beg && pos <= string_end)) {
-                var type = (it.kind === 'arg' || it.kind === 'reg') ? "function_parameter" : "local_variable";
+                var type = it.arg ? "function_parameter" : "local_variable";
                 a.push(new Annotation(current + pos, it.name.length, it.name, line.offset, type, null));
                 a.push(new Annotation(current + pos, it.name.length, it.name, null, "syntax_highlight", type));
             }

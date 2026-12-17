@@ -443,7 +443,8 @@ export default {
 			return _compare(instr, context, instructions, 'GE', false);
 		},
 		jal: function(instr, context, instructions) {
-			var fcn_name = instr.parsed.opd[1].replace(/\./g, '_');
+			// the target is the last operand, since `jal ra, <target>` is also printed as `jal <target>`.
+			var fcn_name = instr.parsed.opd[instr.parsed.opd.length - 1].replace(/\./g, '_');
 			if (fcn_name.indexOf('0x') == 0) {
 				fcn_name = fcn_name.replace(/0x/, 'fcn_');
 			}
@@ -489,7 +490,7 @@ export default {
 		j: function(instr, context, instructions) {
 			var arg = instr.parsed.opd[0];
 			if (arg.indexOf('0x') == 0) {
-				instr.jump = Int64.from(arg, false);
+				instr.jump = Int64.from(arg, true);
 			} else if (_is_last_instruction(instr, instructions)) {
 				return Base.call(arg, []);
 			}

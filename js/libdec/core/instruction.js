@@ -3,7 +3,6 @@
 
 import Condition from './condition.js';
 import Extra from './extra.js';
-import Int64 from '../int64.js';
 
 var _printable = function(instr) {
 	return instr.valid && instr.code && instr.code.toString().length > 0;
@@ -89,11 +88,10 @@ var _instruction = function(data, arch, marker) {
 	this.code = null;
 	this.marker = marker;
 	this.valid = true;
-	this.jump = data.jump ? Int64.u64(data.jump) : null;
-	this.type = data.type;
-	this.pointer = (data.ptr && 0n < data.ptr) ? Int64.u64(data.ptr) : null;
-	this.location = Int64.u64(data.offset);
-	this.assembly = data.disasm || data.opcode;
+	this.jump = data.jump || null;
+	this.pointer = data.ptr || null;
+	this.location = data.offset;
+	this.assembly = data.disasm;
 	this.simplified = data.opcode;
 	this.cpp_type = this.assembly.match(/(class|method|struct)\s[\w:]+(<[\w:<, >]+>)?\s+/);
 	if (this.cpp_type) {
@@ -108,7 +106,6 @@ var _instruction = function(data, arch, marker) {
 	this.cond = null;
 	this.customflow = null;
 	this.xrefs = data.xrefs ? data.xrefs.slice() : [];
-	this.refs = data.refs ? data.refs.slice() : [];
 	this.comments = data.comment ? [data.comment] : [];
 	if (Global().evars.honor.xrefs) {
 		for (var i = 0; i < this.xrefs.length; i++) {

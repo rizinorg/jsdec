@@ -15,7 +15,6 @@ jsdec_incs = ['.', 'c', 'include']
 jsdec_c_args = []
 jsdec_src = [
     'c' / 'jsdec.c',
-    'c' / 'base64.c',
 ]
 
 libquickjs_proj = subproject('libquickjs', default_options: ['default_library=static'])
