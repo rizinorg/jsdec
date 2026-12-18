@@ -40,26 +40,26 @@ function buildCfg(flowGraph, entry) {
         info.set(n.address, {
             name: n.address, address: n.address, cond,
             t: cond ? n.jump : null, f: cond ? n.fail : null,
-            succs, preds: [],
+            succs, preds: [], terminates: !!n.terminates,
         });
     }
-    if (!info.has(entry)) throw new Error(`unknown entry block ${entry}`);
+    if (!info.has(entry)) {throw new Error(`unknown entry block ${entry}`);}
 
     // drop unreachable blocks
     const reach = new Set();
     const work = [entry];
     while (work.length) {
         const x = work.pop();
-        if (reach.has(x)) continue;
+        if (reach.has(x)) {continue;}
         reach.add(x);
         for (const s of info.get(x).succs) {
-            if (!info.has(s)) throw new Error(`block ${x} targets unknown block ${s}`);
+            if (!info.has(s)) {throw new Error(`block ${x} targets unknown block ${s}`);}
             work.push(s);
         }
     }
-    for (const k of [...info.keys()]) if (!reach.has(k)) info.delete(k);
+    for (const k of [...info.keys()]) {if (!reach.has(k)) {info.delete(k);}}
 
-    for (const i of info.values()) for (const s of i.succs) info.get(s).preds.push(i.name);
+    for (const i of info.values()) {for (const s of i.succs) {info.get(s).preds.push(i.name);}}
     return { entry, info };
 }
 
@@ -68,12 +68,19 @@ function buildCfg(flowGraph, entry) {
 /* ------------------------------------------------------------------ */
 
 function reversePostOrder(entry, succsOf) {
-    const seen = new Set(), order = [];
-    (function dfs(n) {
-        seen.add(n);
-        for (const s of succsOf(n)) if (!seen.has(s)) dfs(s);
-        order.push(n);
-    })(entry);
+    const seen = new Set([entry]), order = [];
+    const stack = [[entry, succsOf(entry), 0]];
+    while (stack.length) {
+        const top = stack[stack.length - 1];
+        const next = top[1][top[2]++];
+        if (next === undefined) {
+            order.push(top[0]);
+            stack.pop();
+        } else if (!seen.has(next)) {
+            seen.add(next);
+            stack.push([next, succsOf(next), 0]);
+        }
+    }
     return order.reverse();
 }
 
@@ -84,8 +91,8 @@ function computeIdom(entry, succsOf, predsOf) {
     const idom = new Map([[entry, entry]]);
     const intersect = (a, b) => {
         while (a !== b) {
-            while (idx.get(a) > idx.get(b)) a = idom.get(a);
-            while (idx.get(b) > idx.get(a)) b = idom.get(b);
+            while (idx.get(a) > idx.get(b)) {a = idom.get(a);}
+            while (idx.get(b) > idx.get(a)) {b = idom.get(b);}
         }
         return a;
     };
@@ -93,10 +100,10 @@ function computeIdom(entry, succsOf, predsOf) {
     while (changed) {
         changed = false;
         for (const n of rpo) {
-            if (n === entry) continue;
+            if (n === entry) {continue;}
             let nd = null;
             for (const p of predsOf(n)) {
-                if (!idom.has(p)) continue;
+                if (!idom.has(p)) {continue;}
                 nd = nd === null ? p : intersect(p, nd);
             }
             if (nd !== null && idom.get(n) !== nd) { idom.set(n, nd); changed = true; }
@@ -105,11 +112,13 @@ function computeIdom(entry, succsOf, predsOf) {
     return { idom, idx };
 }
 
-function dominates(idom, a, b) {
+function dominates(idom, idx, a, b) {
+    const ai = idx.get(a);
     for (let x = b; ;) {
-        if (x === a) return true;
+        if (x === a) { return true; }
+        if (idx.get(x) < ai) { return false; }
         const p = idom.get(x);
-        if (p === undefined || p === x) return false;
+        if (p === undefined || p === x) { return false; }
         x = p;
     }
 }
@@ -136,9 +145,9 @@ function analyse(cfg) {
     const loops = new Map();
     for (const n of info.values()) {
         for (const s of n.succs) {
-            if (!dominates(dom.idom, s, n.name)) continue; // not a back edge
+            if (!dominates(dom.idom, dom.idx, s, n.name)) {continue;} // not a back edge
             let L = loops.get(s);
-            if (!L) loops.set(s, L = { header: s, latches: [], body: new Set([s]), exits: new Map() });
+            if (!L) {loops.set(s, L = { header: s, latches: [], body: new Set([s]), exits: new Map() });}
             L.latches.push(n.name);
         }
     }
@@ -146,21 +155,21 @@ function analyse(cfg) {
         const work = [...L.latches];
         while (work.length) {
             const x = work.pop();
-            if (L.body.has(x)) continue;
+            if (L.body.has(x)) {continue;}
             L.body.add(x);
-            for (const p of predsOf(x)) work.push(p);
+            for (const p of predsOf(x)) {work.push(p);}
         }
         for (const n of L.body)
-            for (const s of succsOf(n))
-                if (!L.body.has(s)) L.exits.set(s, (L.exits.get(s) || 0) + 1);
+            {for (const s of succsOf(n))
+                {if (!L.body.has(s)) {L.exits.set(s, (L.exits.get(s) || 0) + 1);}}}
     }
     // innermost loop of every node = smallest body containing it
     const innermost = new Map();
     for (const L of loops.values())
-        for (const n of L.body) {
+        {for (const n of L.body) {
             const cur = innermost.get(n);
-            if (!cur || L.body.size < cur.body.size) innermost.set(n, L);
-        }
+            if (!cur || L.body.size < cur.body.size) {innermost.set(n, L);}
+        }}
 
     return { loops, innermost, ipdom, rpo: dom.idx };
 }
@@ -200,15 +209,15 @@ function minimize(minterms) {
         for (let i = 0; i < list.length; i++) {
             for (let j = i + 1; j < list.length; j++) {
                 const a = list[i], b = list[j];
-                if (a.dc !== b.dc) continue;
+                if (a.dc !== b.dc) {continue;}
                 const diff = a.bits ^ b.bits;
-                if (diff === 0 || (diff & (diff - 1)) !== 0) continue; // must differ in exactly one bit
+                if (diff === 0 || (diff & (diff - 1)) !== 0) {continue;} // must differ in exactly one bit
                 const t = { bits: a.bits & ~diff, dc: a.dc | diff };
                 next.set(t.bits + '/' + t.dc, t);
                 used[i] = used[j] = true;
             }
         }
-        list.forEach((t, i) => { if (!used[i]) primes.push(t); });
+        list.forEach((t, i) => { if (!used[i]) {primes.push(t);} });
         cur = next;
     }
     const covers = (p, m) => (m & ~p.dc) === p.bits;
@@ -216,35 +225,35 @@ function minimize(minterms) {
     const chosen = [];
     for (const m of minterms) { // essential primes
         const ps = primes.filter(p => covers(p, m));
-        if (ps.length === 1 && !chosen.includes(ps[0])) chosen.push(ps[0]);
+        if (ps.length === 1 && !chosen.includes(ps[0])) {chosen.push(ps[0]);}
     }
-    for (const p of chosen) for (const m of minterms) if (covers(p, m)) left.delete(m);
+    for (const p of chosen) {for (const m of minterms) {if (covers(p, m)) {left.delete(m);}}}
     while (left.size) { // greedy cover for the rest
         let best = null, bestN = -1;
         for (const p of primes) {
-            if (chosen.includes(p)) continue;
+            if (chosen.includes(p)) {continue;}
             let c = 0;
-            for (const m of left) if (covers(p, m)) c++;
+            for (const m of left) {if (covers(p, m)) {c++;}}
             if (c > bestN) { best = p; bestN = c; }
         }
         chosen.push(best);
-        for (const m of [...left]) if (covers(best, m)) left.delete(m);
+        for (const m of [...left]) {if (covers(best, m)) {left.delete(m);}}
     }
     return chosen;
 }
 
 function implicantsToExpr(imps, vars) {
-    if (!imps.length) return FALSE;
+    if (!imps.length) {return FALSE;}
     const terms = imps.map(p => {
         const lits = [];
         vars.forEach((name, i) => {
-            if ((p.dc >> i) & 1) return;
+            if ((p.dc >> i) & 1) {return;}
             const c = { type: 'cond', block: name };
             lits.push((p.bits >> i) & 1 ? c : { type: 'not', arg: c });
         });
         return { lits, first: vars.findIndex((_, i) => !((p.dc >> i) & 1)) };
     });
-    if (terms.some(t => t.lits.length === 0)) return TRUE;
+    if (terms.some(t => t.lits.length === 0)) {return TRUE;}
     terms.sort((a, b) => a.first - b.first);
     const ands = terms.map(t => (t.lits.length === 1 ? t.lits[0] : { type: 'and', args: t.lits }));
     return ands.length === 1 ? ands[0] : { type: 'or', args: ands };
@@ -274,8 +283,8 @@ function buildAst(flowGraph, entry) {
         const snap = () => {
             const exits = [];
             for (const m of nodes)
-                for (const s of info.get(m).succs)
-                    if (!inSet.has(s) && !exits.includes(s)) exits.push(s);
+                {for (const s of info.get(m).succs)
+                    {if (!inSet.has(s) && !exits.includes(s)) {exits.push(s);}}}
             snaps.push({ nodes: [...nodes], exits });
         };
         snap();
@@ -285,14 +294,14 @@ function buildAst(flowGraph, entry) {
             for (const m of nodes) {
                 for (const s of info.get(m).succs) {
                     const si = info.get(s);
-                    if (inSet.has(s) || !si.cond || loops.has(s) || emitted.has(s)) continue;
-                    if (innermost.get(s) !== loop) continue;
-                    if (!si.preds.every(p => inSet.has(p))) continue;
+                    if (inSet.has(s) || !si.cond || loops.has(s) || emitted.has(s)) {continue;}
+                    if (innermost.get(s) !== loop) {continue;}
+                    if (!si.preds.every(p => inSet.has(p))) {continue;}
                     added = s;
                     break search;
                 }
             }
-            if (!added) break;
+            if (!added) {break;}
             nodes.push(added);
             inSet.add(added);
             snap();
@@ -307,11 +316,11 @@ function buildAst(flowGraph, entry) {
         for (let mask = 0; mask < (1 << nodes.length); mask++) {
             let x = nodes[0], steps = 0;
             while (idx.has(x)) {
-                if (steps++ > nodes.length) return null; // cycle inside the cluster
+                if (steps++ > nodes.length) {return null;} // cycle inside the cluster
                 const i = info.get(x);
                 x = (mask >> idx.get(x)) & 1 ? i.t : i.f;
             }
-            if (!byExit.has(x)) byExit.set(x, []);
+            if (!byExit.has(x)) {byExit.set(x, []);}
             byExit.get(x).push(mask);
         }
         return byExit;
@@ -324,9 +333,9 @@ function buildAst(flowGraph, entry) {
         const snaps = clusterSnapshots(start, loop);
         for (let k = snaps.length - 1; k >= 0; k--) {
             const s = snaps[k];
-            if (s.exits.length !== 2 || (accept && !accept(s))) continue;
+            if (s.exits.length !== 2 || (accept && !accept(s))) {continue;}
             const byExit = evalCluster(s.nodes);
-            if (byExit) return { ...s, byExit };
+            if (byExit) {return { ...s, byExit };}
         }
         return null;
     }
@@ -334,7 +343,7 @@ function buildAst(flowGraph, entry) {
     function chooseFollow(L) {
         let best = null, bc = -1;
         for (const [e, c] of L.exits)
-            if (c > bc || (c === bc && rpo.get(e) < rpo.get(best))) { best = e; bc = c; }
+            {if (c > bc || (c === bc && rpo.get(e) < rpo.get(best))) { best = e; bc = c; }}
         return best;
     }
 
@@ -342,10 +351,10 @@ function buildAst(flowGraph, entry) {
 
     function containsContinue(stmts, header, insideNested) {
         return stmts.some(s => {
-            if (s.type === 'continue') return !insideNested;
-            if (s.type === 'goto') return s.target === header;
-            if (s.type === 'if') return containsContinue(s.then, header, insideNested) || containsContinue(s.else, header, insideNested);
-            if (s.type === 'while' || s.type === 'doWhile' || s.type === 'loop') return containsContinue(s.body, header, true);
+            if (s.type === 'continue') {return !insideNested;}
+            if (s.type === 'goto') {return s.target === header;}
+            if (s.type === 'if') {return containsContinue(s.then, header, insideNested) || containsContinue(s.else, header, insideNested);}
+            if (s.type === 'while' || s.type === 'doWhile' || s.type === 'loop') {return containsContinue(s.body, header, true);}
             return false;
         });
     }
@@ -355,9 +364,9 @@ function buildAst(flowGraph, entry) {
         if (body.length === 1 && body[0].type === 'if') {
             const s = body[0];
             if (s.then.length === 1 && s.then[0].type === 'break')
-                return { type: 'while', cond: mkNot(s.cond), body: s.else };
+                {return { type: 'while', entry: header, cond: mkNot(s.cond), body: s.else };}
             if (s.else.length === 1 && s.else[0].type === 'break')
-                return { type: 'while', cond: s.cond, body: s.then };
+                {return { type: 'while', entry: header, cond: s.cond, body: s.then };}
         }
         // ...; if(c) continue; else break;  ->  do { ... } while(c)
         const last = body[body.length - 1];
@@ -365,11 +374,11 @@ function buildAst(flowGraph, entry) {
             const [a, b] = [last.then[0].type, last.else[0].type];
             const head = body.slice(0, -1);
             if (!containsContinue(head, header, false)) {
-                if (a === 'continue' && b === 'break') return { type: 'doWhile', cond: last.cond, body: head };
-                if (a === 'break' && b === 'continue') return { type: 'doWhile', cond: mkNot(last.cond), body: head };
+                if (a === 'continue' && b === 'break') {return { type: 'doWhile', entry: header, cond: last.cond, body: head };}
+                if (a === 'break' && b === 'continue') {return { type: 'doWhile', entry: header, cond: mkNot(last.cond), body: head };}
             }
         }
-        return { type: 'loop', body };
+        return { type: 'loop', entry: header, body };
     }
 
     function structureLoop(L, loopStack) {
@@ -384,7 +393,7 @@ function buildAst(flowGraph, entry) {
             snap.nodes.forEach(n => emitted.add(n));
             const cond = exprFor(snap, bodyEntry);
             const body = seq(bodyEntry, H, [...loopStack, { header: H, follow, loop: L }], false);
-            return { stmt: { type: 'while', cond, body }, follow };
+            return { stmt: { type: 'while', entry: H, cond, body }, follow };
         }
 
         // otherwise: generic loop with explicit break/continue, then pattern-match do-while
@@ -395,6 +404,8 @@ function buildAst(flowGraph, entry) {
 
     /* ---- conditionals ---- */
 
+    const endsWithJump = list => list.length && ['break', 'continue', 'goto', 'return'].includes(list[list.length - 1].type);
+
     function structureIf(n, next, loopStack) {
         const cur = loopStack[loopStack.length - 1];
         const snap = bestSnapshot(n, innermost.get(n), null);
@@ -402,7 +413,7 @@ function buildAst(flowGraph, entry) {
             emitted.add(n);
             const i = info.get(n);
             return {
-                stmt: { type: 'if', cond: { type: 'cond', block: n }, then: [{ type: 'goto', target: i.t }], else: [{ type: 'goto', target: i.f }] },
+                stmt: { type: 'if', entry: n, cond: { type: 'cond', block: n }, then: [{ type: 'goto', target: i.t }], else: [{ type: 'goto', target: i.f }] },
                 after: null,
             };
         }
@@ -410,7 +421,7 @@ function buildAst(flowGraph, entry) {
 
         // join point = immediate post-dominator, if it is usable as a "fall through" target
         let j = ipdom(n);
-        if (j && snap.nodes.includes(j)) j = null;
+        if (j && snap.nodes.includes(j)) {j = null;}
         const isJumpTarget = x => loopStack.some(d => d.header === x || d.follow === x);
         const usable = j !== null && (j === next || (!isJumpTarget(j) && (!cur || cur.loop.body.has(j))));
         const fall = usable ? j : next;
@@ -424,9 +435,12 @@ function buildAst(flowGraph, entry) {
         else { thenExit = A; elseExit = B; cond = eA; }
 
         let thenBody = seq(thenExit, fall, loopStack, false);
+        if (!usable && endsWithJump(thenBody)) {
+            return { stmt: { type: 'if', entry: n, cond, then: thenBody, else: [] }, after: elseExit };
+        }
         let elseBody = seq(elseExit, fall, loopStack, false);
         if (!thenBody.length && elseBody.length) { [thenBody, elseBody] = [elseBody, thenBody]; cond = mkNot(cond); }
-        return { stmt: { type: 'if', cond, then: thenBody, else: elseBody }, after: usable ? j : null };
+        return { stmt: { type: 'if', entry: n, cond, then: thenBody, else: elseBody }, after: usable ? j : null };
     }
 
     /* ---- sequences ---- */
@@ -436,7 +450,7 @@ function buildAst(flowGraph, entry) {
         const out = [];
         let first = true;
         while (n !== null && n !== undefined) {
-            if (n === next) break;
+            if (n === next) {break;}
             const skip = first && loopEntry; // the loop's own header, first time through
             first = false;
 
@@ -448,7 +462,7 @@ function buildAst(flowGraph, entry) {
                     if (n === d.header) { out.push(k === top ? { type: 'continue' } : { type: 'goto', target: n }); jumped = true; break; }
                     if (n === d.follow) { out.push(k === top ? { type: 'break' } : { type: 'goto', target: n }); jumped = true; break; }
                 }
-                if (jumped) break;
+                if (jumped) {break;}
                 if (emitted.has(n)) { out.push({ type: 'goto', target: n }); break; }
                 const L = loops.get(n);
                 if (L) {
@@ -463,20 +477,24 @@ function buildAst(flowGraph, entry) {
             if (!i.cond) {
                 emitted.add(n);
                 out.push(block(n));
-                n = i.succs.length ? i.succs[0] : null;
-                continue;
+                if (i.succs.length) {
+                    n = i.succs[0];
+                    continue;
+                }
+                if ((loopStack.length || next !== null) && !i.terminates) {
+                    out.push({ type: 'return' });
+                }
+                break;
             }
             const r = structureIf(n, next, loopStack);
             out.push(r.stmt);
-            if (r.after === null) break;
+            if (r.after === null) {break;}
             n = r.after;
         }
         return out;
     }
 
     /* ---- cosmetic clean-up ---- */
-
-    const endsWithJump = list => list.length && ['break', 'continue', 'goto'].includes(list[list.length - 1].type);
 
     function normalize(stmts) {
         const out = [];
@@ -485,12 +503,12 @@ function buildAst(flowGraph, entry) {
                 s.then = normalize(s.then);
                 s.else = normalize(s.else);
                 if (s.else.length && endsWithJump(s.then)) { // if(c){...break} else {rest} -> if(c){...break} rest
-                    out.push({ type: 'if', cond: s.cond, then: s.then, else: [] });
+                    out.push({ type: 'if', entry: s.entry, cond: s.cond, then: s.then, else: [] });
                     out.push(...s.else);
                     continue;
                 }
                 if (s.then.length && endsWithJump(s.else) && !endsWithJump(s.then)) {
-                    out.push({ type: 'if', cond: mkNot(s.cond), then: s.else, else: [] });
+                    out.push({ type: 'if', entry: s.entry, cond: mkNot(s.cond), then: s.else, else: [] });
                     out.push(...s.then);
                     continue;
                 }
@@ -546,16 +564,24 @@ function printAst(stmts, hooks = DEFAULT_HOOKS, ind = '') {
     const expr = e => exprToString(e, hooks);
     const inner = ind + '    ';
     stmts.forEach((s) => {
+        if (s.entry !== undefined && hooks.stmtLabel) {
+            const lbl = hooks.stmtLabel(s.entry, ind);
+            if (lbl) {
+                lines.push(lbl);
+            }
+        }
         switch (s.type) {
             case 'block': lines.push(...hooks.block(s.name, ind)); break;
-            case 'break': case 'continue': lines.push(cat(ind, kw(s.type), ';')); break;
+            case 'break': case 'continue': case 'return': lines.push(cat(ind, kw(s.type), ';')); break;
             case 'goto': lines.push(cat(ind, kw('goto'), ' ', hooks.label(s.target), ';')); break;
             case 'if': {
                 let cur = s, head = cat(kw('if'));
                 for (; ;) {
                     lines.push(cat(ind, head, ' (', expr(cur.cond), ') {'));
                     lines.push(...printAst(cur.then, hooks, inner));
-                    if (cur.else.length === 1 && cur.else[0].type === 'if') { cur = cur.else[0]; head = cat('} ', kw('else'), ' ', kw('if')); continue; }
+                    if (cur.else.length === 1 && cur.else[0].type === 'if' && !(hooks.hasLabel && hooks.hasLabel(cur.else[0].entry))) {
+                        cur = cur.else[0]; head = cat('} ', kw('else'), ' ', kw('if')); continue;
+                    }
                     if (cur.else.length) { lines.push(cat(ind, '} ', kw('else'), ' {')); lines.push(...printAst(cur.else, hooks, inner)); }
                     lines.push(cat(ind, '}'));
                     break;
@@ -592,7 +618,7 @@ function simulateCfg(flowGraph, entry, salt, limit) {
         const i = cfg.info.get(n);
         if (!i.cond) {
             trace.push(n); tick++;
-            if (!i.succs.length) return { trace, done: true };
+            if (!i.succs.length) {return { trace, done: true };}
             n = i.succs[0];
         } else {
             n = hashBit(n, tick, salt) ? i.t : i.f;
@@ -606,7 +632,7 @@ function simulateAst(ast, salt, limit) {
     let tick = 0, steps = 0;
     const LIMIT = Symbol('limit');
     const ev = e => {
-        if (steps++ > 20000) throw LIMIT;
+        if (steps++ > 20000) {throw LIMIT;}
         switch (e.type) {
             case 'cond': return hashBit(e.block, tick, salt);
             case 'true': return true;
@@ -618,21 +644,22 @@ function simulateAst(ast, salt, limit) {
     };
     const run = list => {
         for (const s of list) {
-            if (steps++ > 20000) throw LIMIT;
+            if (steps++ > 20000) {throw LIMIT;}
             switch (s.type) {
-                case 'block': trace.push(s.name); tick++; if (trace.length >= limit) throw LIMIT; break;
+                case 'block': trace.push(s.name); tick++; if (trace.length >= limit) {throw LIMIT;} break;
                 case 'break': return 'break';
                 case 'continue': return 'continue';
+                case 'return': return 'return';
                 case 'goto': throw new Error('goto not simulated');
-                case 'if': { const r = run(ev(s.cond) ? s.then : s.else); if (r) return r; break; }
-                case 'while': while (ev(s.cond)) { if (run(s.body) === 'break') break; } break;
-                case 'doWhile': for (; ;) { if (run(s.body) === 'break') break; if (!ev(s.cond)) break; } break;
-                case 'loop': for (; ;) { if (run(s.body) === 'break') break; } break;
+                case 'if': { const r = run(ev(s.cond) ? s.then : s.else); if (r) {return r;} break; }
+                case 'while': while (ev(s.cond)) { const r = run(s.body); if (r === 'return') {return r;} if (r === 'break') {break;} } break;
+                case 'doWhile': for (; ;) { const r = run(s.body); if (r === 'return') {return r;} if (r === 'break') {break;} if (!ev(s.cond)) {break;} } break;
+                case 'loop': for (; ;) { const r = run(s.body); if (r === 'return') {return r;} if (r === 'break') {break;} } break;
             }
         }
         return null;
     };
-    try { run(ast); } catch (e) { if (e !== LIMIT) throw e; return { trace, done: false }; }
+    try { run(ast); } catch (e) { if (e !== LIMIT) {throw e;} return { trace, done: false }; }
     return { trace, done: true };
 }
 
@@ -642,8 +669,8 @@ function verify(flowGraph, entry, ast, runs = 2000, limit = 80) {
         const b = simulateAst(ast, salt, limit);
         const m = Math.min(a.trace.length, b.trace.length);
         let ok = a.trace.slice(0, m).every((x, i) => x === b.trace[i]);
-        if (a.done && b.done) ok = ok && a.trace.length === b.trace.length;
-        if (!ok) return { ok: false, salt, cfg: a.trace, ast: b.trace };
+        if (a.done && b.done) {ok = ok && a.trace.length === b.trace.length;}
+        if (!ok) {return { ok: false, salt, cfg: a.trace, ast: b.trace };}
     }
     return { ok: true, runs };
 }

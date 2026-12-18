@@ -41,7 +41,7 @@ function functionName(address) {
 class Block {
 	constructor(block, addresses, rules) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? Fold.effect(rules.apply(op.il, op)) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? Fold.effect(rules.apply(op.il)) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;

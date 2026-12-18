@@ -128,6 +128,7 @@ jsdec_t *jsdec_new() {
 		errorf("Error: failed to create qjs runtime\n");
 		return NULL;
 	}
+	JS_SetMaxStackSize(rt, 2 * 1024 * 1024);
 
 	JSContext *ctx = JS_NewContextRaw(rt);
 	if (!ctx) {

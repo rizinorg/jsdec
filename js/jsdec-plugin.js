@@ -43,7 +43,7 @@ function decompile_offset(architecture, fcnname) {
 function main() {
 	// experimental RzIL decompiler (jsdec.il); cutter does not support it.
 	if (rizin.il_supported && rizin.config_bool('jsdec.il')) {
-		ilmain();
+		ilmain(process.args || []);
 		return;
 	}
 	var lines = null;

@@ -3,156 +3,131 @@
 
 /*
  * Architecture specific rules, applied to the RzIL of each instruction before
- * any other transformation (folding, lowering, SSA).
+ * any other transformation (folding, lowering, SSA). The rules of each
+ * architecture are in arch.<arch>.js; this file only has the generic parts.
  *
- * Each architecture can define:
- *   variable(node, op, bits) => a replacement expression for a variable read, or null
- *   effects(list, op, bits)  => the list of effects (the flattened seq) of the instruction,
- *                               with the rewritten ones (i.e. flags into comparisons)
- * where op is the instruction ({ offset, size, disasm, ... }) and bits is asm.bits.
+ * An architecture module exports a factory, which receives the helpers below
+ * and returns:
+ *   variable(node, bits) => a replacement expression for a variable read, or null
+ *   set(e, follow, bits) => a replacement value for a `set` of the instruction, or null;
+ *                           follow(e) returns the value of the variables set before it
+ *                           within the instruction (i.e. the locals)
  * Everything else is generic and must not be added here.
  */
 
+import X86 from './arch.x86.js';
+import ARM from './arch.arm.js';
+import ARM64 from './arch.arm64.js';
+import RISCV from './arch.riscv.js';
+
+/* ---- expression helpers ---- */
+
+const node = op => (x, y) => (y === undefined ? { op, x } : { op, x, y });
 const bitv = (value, bits) => ({ op: 'bitv', bits, value });
 
-const X86_SEGMENTS = ['cs', 'ds', 'es', 'ss'];
-
-/* ---- flags of the arithmetic instructions (x86, arm) ---- */
-
-const msb = x => ({ op: 'msb', x });
-const inv = x => ({ op: 'inv', x });
-const and = (x, y) => ({ op: 'and', x, y });
-const or = (x, y) => ({ op: 'or', x, y });
-
-// x86_il_is_sub_borrow (res, x, y) from rizin (librz/arch/isa/x86/common.c)
-const subBorrow = (r, x, y) => or(or(and(inv(msb(x)), msb(y)), and(msb(y), msb(r))), and(msb(r), inv(msb(x))));
-// x86_il_is_sub_underflow (res, x, y)
-const subUnderflow = (r, x, y) => or(and(and(inv(msb(r)), msb(x)), inv(msb(y))), and(and(msb(r), inv(msb(x))), msb(y)));
-// x86_il_is_add_carry (res, x, y)
-const addCarry = (r, x, y) => or(or(and(msb(x), msb(y)), and(inv(msb(r)), msb(y))), and(msb(x), inv(msb(r))));
-
-// returns the operands (r, x, y) of a flag formula, or null.
-function operands(e, path) {
-	const get = p => p.reduce((n, k) => (n ? n[k] : undefined), e);
-	const r = get(path.r);
-	const x = get(path.x);
-	const y = get(path.y);
-	return r && x && y ? { r, x, y } : null;
-}
-
-const X86_FORMULAS = [
-	// cf = x <u y (sub)
-	{
-		flag: 'cf', make: subBorrow, kind: 'sub',
-		path: { x: ['x', 'x', 'x', 'x', 'x'], y: ['x', 'x', 'y', 'x'], r: ['x', 'y', 'y', 'x'] },
-		value: o => ({ op: 'ult', x: o.x, y: o.y }),
-	},
-	// of = (x <s y) != msb (r) (sub)
-	{
-		flag: 'of', make: subUnderflow, kind: 'sub',
-		path: { r: ['x', 'x', 'x', 'x', 'x'], x: ['x', 'x', 'y', 'x'], y: ['x', 'y', 'x', 'x'] },
-		value: o => ({ op: 'xor', x: { op: 'slt', x: o.x, y: o.y }, y: msb(o.r) }),
-	},
-	// cf = r <u x (add)
-	{
-		flag: 'cf', make: addCarry, kind: 'add',
-		path: { x: ['x', 'x', 'x', 'x'], y: ['x', 'x', 'y', 'x'], r: ['x', 'y', 'x', 'x', 'x'] },
-		value: o => ({ op: 'ult', x: o.r, y: o.x }),
-	},
-];
-
-const xor = (x, y) => ({ op: 'xor', x, y });
-
-// sub_overflow (a, b, res) from rizin (librz/arch/isa/arm/arm_il_common.inc)
-const armSubOverflow = (r, x, y) => and(xor(msb(x), msb(y)), xor(msb(x), msb(r)));
-
-const ARM_FORMULAS = [
-	// vf = (x <s y) != msb (r) (sub); cf is already ule (y, x)
-	{
-		flag: 'vf', make: armSubOverflow, kind: 'sub',
-		path: { x: ['x', 'x', 'x'], y: ['x', 'y', 'x'], r: ['y', 'y', 'x'] },
-		value: o => ({ op: 'xor', x: { op: 'slt', x: o.x, y: o.y }, y: msb(o.r) }),
-	},
-];
-
-const equalTree = (a, b) => JSON.stringify(a, bigint) === JSON.stringify(b, bigint);
-function bigint(key, value) {
-	return typeof value === 'bigint' ? value.toString() + 'n' : value;
-}
+const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v));
+const equal = (a, b) => a === b || json(a) === json(b);
 
 /**
- * Returns a rule which replaces the flag formulas with comparisons, when the
- * result is really the subtraction (or addition) of the two operands.
+ * Matches a template against a tree: '$name' strings in the template are
+ * placeholders (for nodes or fields), bound to the first value they meet and
+ * compared with the bound value after. Fields missing from the template are ignored.
+ * Returns the bindings ({ name: value }) or null.
  */
-const flagRules = formulas => list => {
-	// local variables set by the instruction: name => value
-	const env = new Map();
-	const follow = e => {
-		for (let i = 0; e && e.op === 'var' && env.has(e.name) && i < 16; i++) {
-			e = env.get(e.name);
+function match(template, tree, bindings = {}) {
+	const unify = (p, t) => {
+		if (typeof p === 'string' && p[0] === '$') {
+			const name = p.slice(1);
+			if (name in bindings) {
+				return equal(bindings[name], t);
+			}
+			bindings[name] = t;
+			return true;
 		}
-		return e;
-	};
-	// res is x - y (or x + y)
-	const isResult = (kind, o) => {
-		const r = follow(o.r);
-		return !!r && r.op === kind && equalTree(follow(r.x), follow(o.x)) && equalTree(follow(r.y), follow(o.y));
-	};
-	return list.map(e => {
-		if (e.op !== 'set') {
-			// a nested set is not tracked.
-			flagsWrites(e).forEach(name => env.delete(name));
-			return e;
+		if (!p || typeof p !== 'object') {
+			return p === t;
 		}
-		let x = e.x;
+		return !!t && typeof t === 'object' && Object.keys(p).every(k => unify(p[k], t[k]));
+	};
+	return unify(template, tree) ? bindings : null;
+}
+
+const isSimple = e => !!e && (e.op === 'var' || e.op === 'bitv');
+
+/**
+ * Set hook which replaces the flag formulas: a formula is
+ *   { flag, template, kind?, value(bindings, follow) => replacement or null }
+ * where kind ('add' or 'sub') requires the binding r to be x + y or x - y.
+ */
+function flags(formulas) {
+	return (e, follow) => {
 		for (const f of formulas) {
 			if (e.name !== f.flag) {
 				continue;
 			}
-			const o = operands(x, f.path);
-			if (o && equalTree(x, f.make(o.r, o.x, o.y)) && isResult(f.kind, o)) {
-				x = f.value(o);
-				break;
+			const o = match(f.template, e.x);
+			if (!o) {
+				continue;
+			}
+			if (f.kind) {
+				const r = follow(o.r);
+				if (!r || r.op !== f.kind || !equal(follow(r.x), follow(o.x)) || !equal(follow(r.y), follow(o.y))) {
+					continue;
+				}
+			}
+			const value = f.value(o, follow);
+			if (value) {
+				return value;
 			}
 		}
-		if (e.name === 'zf' && x.op === 'is_zero') {
-			// zf = (a - b) == 0 => a == b
-			const r = follow(x.x);
-			if (r && r.op === 'sub' && isSimple(r.x) && isSimple(r.y)) {
-				x = { op: 'eq', x: r.x, y: r.y };
-			}
-		}
-		env.set(e.name, e.x);
-		return x === e.x ? e : Object.assign({}, e, { x });
-	});
+		return null;
+	};
+}
+
+const HELPERS = {
+	bitv,
+	equal,
+	match,
+	isSimple,
+	flags,
+	msb: node('msb'),
+	inv: node('inv'),
+	and: node('and'),
+	or: node('or'),
+	xor: node('xor'),
+	add: node('add'),
+	eq: node('eq'),
+	ult: node('ult'),
+	slt: node('slt'),
+	isZero: node('is_zero'),
 };
 
-const isSimple = e => e && (e.op === 'var' || e.op === 'bitv');
+/* ---- rules of the architectures (asm.arch, asm.bits) ---- */
 
-function flagsWrites(e, out = []) {
+function rulesOf(arch, bits) {
+	switch (arch) {
+		case 'x86':
+			return X86(HELPERS);
+		case 'arm':
+			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
+		case 'riscv':
+			return RISCV(HELPERS);
+		default:
+			return {};
+	}
+}
+
+// variables written by an effect (nested ones included).
+function writes(e, out = []) {
 	if (!e || typeof e !== 'object') {
 		return out;
 	}
 	if (e.op === 'set') {
 		out.push(e.name);
 	}
-	Object.keys(e).forEach(k => k !== 'op' && flagsWrites(e[k], out));
+	Object.keys(e).forEach(k => k !== 'op' && writes(e[k], out));
 	return out;
 }
-
-const RULES = {
-	arm: {
-		effects: flagRules(ARM_FORMULAS),
-	},
-	x86: {
-		effects: flagRules(X86_FORMULAS),
-		// flat memory model: the segment bases are zero (fs and gs are used for TLS, so they are kept).
-		variable(node, op, bits) {
-			// the real mode (16 bits) uses the segments.
-			return bits >= 32 && X86_SEGMENTS.includes(node.name) ? bitv(0n, 16) : null;
-		},
-	},
-};
 
 // rebuilds the expression/effect replacing the variable reads.
 function rewrite(e, fn) {
@@ -178,26 +153,42 @@ export default class ArchRules {
 	 * @param {number} bits - asm.bits
 	 */
 	constructor(arch, bits) {
-		this.arch = arch;
 		this.bits = bits;
-		this.rules = RULES[arch] || {};
+		this.rules = rulesOf(arch, bits);
 	}
 
 	/**
 	 * Applies the rules to the RzIL of an instruction; returns a new object.
 	 */
-	apply(il, op) {
+	apply(il) {
 		if (!il) {
 			return il;
 		}
-		if (this.rules.variable) {
-			il = rewrite(il, node => this.rules.variable(node, op, this.bits));
+		const { variable, set } = this.rules;
+		if (variable) {
+			il = rewrite(il, n => variable(n, this.bits));
 		}
-		if (this.rules.effects) {
-			const list = il.op === 'seq' ? il.list : [il];
-			const changed = this.rules.effects(list, op, this.bits);
-			il = changed.length === 1 ? changed[0] : { op: 'seq', list: changed };
+		if (!set) {
+			return il;
 		}
-		return il;
+		// values of the variables set by the instruction, in order.
+		const env = new Map();
+		const follow = e => {
+			for (let i = 0; e && e.op === 'var' && env.has(e.name) && i < 16; i++) {
+				e = env.get(e.name);
+			}
+			return e;
+		};
+		const list = (il.op === 'seq' ? il.list : [il]).map(e => {
+			if (e.op !== 'set') {
+				// a nested set is not tracked.
+				writes(e).forEach(name => env.delete(name));
+				return e;
+			}
+			const x = set(e, follow, this.bits);
+			env.set(e.name, e.x);
+			return x ? Object.assign({}, e, { x }) : e;
+		});
+		return list.length === 1 ? list[0] : { op: 'seq', list };
 	}
 }

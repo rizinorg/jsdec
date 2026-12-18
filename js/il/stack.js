@@ -44,7 +44,6 @@ function hexName(offset) {
 
 const same = (a, b) => a === b || (!!a && !!b && a.off === b.off && a.anchor === b.anchor);
 const min = list => list.reduce((a, b) => (a < b ? a : b));
-const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 
 export default class StackVariables {

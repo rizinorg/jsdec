@@ -38,6 +38,26 @@ export function clone(e) {
 	return n;
 }
 
+/**
+ * Order of a parallel assignment (name => value) as sequential assignments: a
+ * variable is assigned after the values which read it. Returns the names or
+ * null when there is a cycle (i.e. a swap).
+ */
+function sequential(values) {
+	const order = [];
+	const pending = new Set(values.keys());
+	while (pending.size) {
+		// a variable can be assigned when no other pending value reads it.
+		const next = Array.from(pending).find(name => !Array.from(pending).some(other => other !== name && reads(values.get(other)).has(name)));
+		if (next === undefined) {
+			return null;
+		}
+		order.push(next);
+		pending.delete(next);
+	}
+	return order;
+}
+
 export function flatten(il) {
 	if (!il) {
 		return [];
@@ -329,10 +349,12 @@ export default class Lowering {
 			return true;
 		}
 		const values = this.branchValues(e);
-		if (!values) {
+		const order = values ? sequential(values) : null;
+		if (!order) {
 			return false;
 		}
-		values.forEach((x, name) => {
+		order.forEach(name => {
+			const x = values.get(name);
 			this.push({ kind: 'assign', name, x, bits: this.printer.width(x) });
 		});
 		return true;
@@ -367,8 +389,8 @@ export default class Lowering {
 
 	/**
 	 * Returns name => value of the variables set by a branch (nested branches
-	 * included) or null when it does something else, or when the order of the
-	 * assignments matters.
+	 * included) or null when it does something else. The values are computed
+	 * from the variables before the branch: it is a parallel assignment.
 	 */
 	branchValues(e) {
 		// the values set by one side; the later sets see the earlier ones (sequential composition).
@@ -396,15 +418,8 @@ export default class Lowering {
 			return null;
 		}
 		const written = new Set([...t.keys(), ...f.keys()]);
-		if (Array.from(reads(e.cond)).some(x => written.has(x))) {
-			return null;
-		}
 		const result = new Map();
 		for (const name of written) {
-			const used = reads(t.get(name), reads(f.get(name)));
-			if (Array.from(used).some(x => x !== name && written.has(x))) {
-				return null;
-			}
 			const keep = variable(name);
 			result.set(name, Fold.pure({ op: 'ite', cond: clone(e.cond), x: clone(t.get(name) || keep), y: clone(f.get(name) || keep) }));
 		}
