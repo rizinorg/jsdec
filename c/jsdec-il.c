@@ -695,3 +695,22 @@ RIZIN_NATIVE(il_read_constant) {
 	bool big_endian = rz_config_get_bool(core->config, "cfg.bigendian");
 	return JS_NewBigUint64(ctx, rz_read_ble(buffer, big_endian, (int)(size * 8)));
 }
+
+/**
+ * Returns the escape sequence of a palette color (i.e. "num") for the current
+ * color mode (scr.color), or an empty string.
+ */
+RIZIN_NATIVE(il_color) {
+	RIZIN_CHECK_ARGC(1);
+	const char *key = JS_ToCString(ctx, argv[0]);
+	if (!key) {
+		return JS_EXCEPTION;
+	}
+	RzColor color = rz_cons_pal_get(core->cons, key);
+	JS_FreeCString(ctx, key);
+	char escape[64] = { 0 };
+	if (!rz_cons_rgb_str(core->cons, escape, sizeof(escape), &color)) {
+		return JS_NewString(ctx, "");
+	}
+	return JS_NewString(ctx, escape);
+}

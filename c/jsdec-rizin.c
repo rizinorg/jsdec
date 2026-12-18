@@ -894,6 +894,7 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "il_context", js_rizin_il_context, 0 },
 	{ "il_callee", js_rizin_il_callee, 1 },
 	{ "il_read_constant", js_rizin_il_read_constant, 2 },
+	{ "il_color", js_rizin_il_color, 1 },
 };
 
 /**

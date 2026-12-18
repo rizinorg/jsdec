@@ -19,6 +19,8 @@
  * via hooks, so the caller decides how a block and its condition are printed.
  */
 
+import { K, cat, tok, join } from './tokens.js';
+
 const EXIT = '__exit__';
 const MAX_CLUSTER = 10; // max conditional blocks merged into one expression
 const TRUE = { type: 'true' };
@@ -510,59 +512,62 @@ function buildAst(flowGraph, entry) {
 const PREC = { or: 1, and: 2, not: 3, cond: 4, true: 4, false: 4 };
 
 /*
- * hooks:
- *   cond(address)          -> string, the condition of a conditional block (true => jump)
- *   block(address, indent) -> array of lines, the statements of a block
- *   label(address)         -> string, the name used by goto
- *   notCond(address)       -> string, optional: the negated condition
+ * The output is made of tokens (see tokens.js); hooks:
+ *   cond(address)          -> tokens, the condition of a conditional block (true => jump)
+ *   block(address, indent) -> array of lines (tokens), the statements of a block
+ *   label(address)         -> tokens, the name used by goto
+ *   notCond(address)       -> tokens, optional: the negated condition
  */
 const DEFAULT_HOOKS = {
-    cond: address => `cond(0x${address.toString(16)})`,
-    block: (address, ind) => [`${ind}block_${address.toString(16)}();`],
-    label: address => `block_${address.toString(16)}`,
+    cond: address => cat(tok(K.call, 'cond'), '(', tok(K.number, '0x' + address.toString(16)), ')'),
+    block: (address, ind) => [cat(ind, tok(K.call, 'block_' + address.toString(16)), '();')],
+    label: address => tok(K.label, 'block_' + address.toString(16)),
 };
+
+const kw = text => tok(K.keyword, text);
 
 function exprToString(e, hooks = DEFAULT_HOOKS, parent = 0) {
     let s;
     switch (e.type) {
         case 'cond': s = hooks.cond(e.block); break;
-        case 'true': s = 'true'; break;
-        case 'false': s = 'false'; break;
+        case 'true': s = kw('true'); break;
+        case 'false': s = kw('false'); break;
         case 'not':
-            if (e.arg.type === 'cond' && hooks.notCond) { s = hooks.notCond(e.arg.block); return parent > PREC.or ? `(${s})` : s; }
-            s = '!' + exprToString(e.arg, hooks, PREC.not); break;
-        case 'and': s = e.args.map(a => exprToString(a, hooks, PREC.and)).join(' && '); break;
-        case 'or': s = e.args.map(a => exprToString(a, hooks, PREC.or)).join(' || '); break;
+            if (e.arg.type === 'cond' && hooks.notCond) { s = hooks.notCond(e.arg.block); return parent > PREC.or ? cat('(', s, ')') : cat(s); }
+            s = cat('!', exprToString(e.arg, hooks, PREC.not)); break;
+        case 'and': s = join(e.args.map(a => exprToString(a, hooks, PREC.and)), ' && '); break;
+        case 'or': s = join(e.args.map(a => exprToString(a, hooks, PREC.or)), ' || '); break;
     }
-    return PREC[e.type] < parent ? `(${s})` : s;
+    return PREC[e.type] < parent ? cat('(', s, ')') : cat(s);
 }
 
 function printAst(stmts, hooks = DEFAULT_HOOKS, ind = '') {
     const lines = [];
     const expr = e => exprToString(e, hooks);
+    const inner = ind + '    ';
     stmts.forEach((s) => {
         switch (s.type) {
             case 'block': lines.push(...hooks.block(s.name, ind)); break;
-            case 'break': case 'continue': lines.push(`${ind}${s.type};`); break;
-            case 'goto': lines.push(`${ind}goto ${hooks.label(s.target)};`); break;
+            case 'break': case 'continue': lines.push(cat(ind, kw(s.type), ';')); break;
+            case 'goto': lines.push(cat(ind, kw('goto'), ' ', hooks.label(s.target), ';')); break;
             case 'if': {
-                let cur = s, head = 'if';
+                let cur = s, head = cat(kw('if'));
                 for (; ;) {
-                    lines.push(`${ind}${head} (${expr(cur.cond)}) {`);
-                    lines.push(...printAst(cur.then, hooks, ind + '    '));
-                    if (cur.else.length === 1 && cur.else[0].type === 'if') { cur = cur.else[0]; head = '} else if'; continue; }
-                    if (cur.else.length) { lines.push(`${ind}} else {`); lines.push(...printAst(cur.else, hooks, ind + '    ')); }
-                    lines.push(`${ind}}`);
+                    lines.push(cat(ind, head, ' (', expr(cur.cond), ') {'));
+                    lines.push(...printAst(cur.then, hooks, inner));
+                    if (cur.else.length === 1 && cur.else[0].type === 'if') { cur = cur.else[0]; head = cat('} ', kw('else'), ' ', kw('if')); continue; }
+                    if (cur.else.length) { lines.push(cat(ind, '} ', kw('else'), ' {')); lines.push(...printAst(cur.else, hooks, inner)); }
+                    lines.push(cat(ind, '}'));
                     break;
                 }
                 break;
             }
             case 'while':
-                lines.push(`${ind}while (${expr(s.cond)}) {`, ...printAst(s.body, hooks, ind + '    '), `${ind}}`); break;
+                lines.push(cat(ind, kw('while'), ' (', expr(s.cond), ') {'), ...printAst(s.body, hooks, inner), cat(ind, '}')); break;
             case 'doWhile':
-                lines.push(`${ind}do {`, ...printAst(s.body, hooks, ind + '    '), `${ind}} while (${expr(s.cond)});`); break;
+                lines.push(cat(ind, kw('do'), ' {'), ...printAst(s.body, hooks, inner), cat(ind, '} ', kw('while'), ' (', expr(s.cond), ');')); break;
             case 'loop':
-                lines.push(`${ind}while (true) {`, ...printAst(s.body, hooks, ind + '    '), `${ind}}`); break;
+                lines.push(cat(ind, kw('while'), ' (', kw('true'), ') {'), ...printAst(s.body, hooks, inner), cat(ind, '}')); break;
         }
     });
     return lines;

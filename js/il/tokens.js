@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
+// SPDX-License-Identifier: BSD-3-Clause
+
+/*
+ * Tokens of the output: the printers build each line as a list of tokens,
+ * [kind, text] pairs, and the theme renders them (with or without colors).
+ * Nothing is ever parsed back from the text.
+ */
+
+// token kinds
+const K = {
+	plain: 'plain',
+	keyword: 'keyword',
+	type: 'type',
+	number: 'number',
+	string: 'string',
+	comment: 'comment',
+	register: 'register',
+	variable: 'variable',
+	call: 'call',
+	function: 'function',
+	label: 'label',
+};
+
+/**
+ * Concatenates tokens, token lists and strings (plain text) into one token list.
+ * @returns {Array} [[kind, text], ...]
+ */
+function cat(...parts) {
+	const out = [];
+	const add = p => {
+		if (p === null || p === undefined || p === '') {
+			return;
+		} else if (typeof p === 'string') {
+			out.push([K.plain, p]);
+		} else if (p.length === 2 && typeof p[0] === 'string' && typeof p[1] === 'string' && K[p[0]] === p[0]) {
+			// a single token
+			out.push(p);
+		} else {
+			p.forEach(add);
+		}
+	};
+	parts.forEach(add);
+	return out;
+}
+
+// a single token
+function tok(kind, text) {
+	return [kind, text];
+}
+
+// joins token lists with a separator (string or tokens)
+function join(list, separator) {
+	const out = [];
+	list.forEach((x, i) => {
+		if (i > 0) {
+			out.push(...cat(separator));
+		}
+		out.push(...cat(x));
+	});
+	return out;
+}
+
+// the text of a token list, without colors
+function plain(tokens) {
+	return cat(tokens)
+		.map(t => t[1])
+		.join('');
+}
+
+// rizin palette keys of the kinds
+const PALETTE = {
+	keyword: 'flow',
+	type: 'func_var_type',
+	number: 'num',
+	string: 'usrcmt',
+	comment: 'comment',
+	register: 'reg',
+	variable: 'func_var',
+	call: 'call',
+	function: 'fname',
+	label: 'label',
+};
+
+const RESET = '\x1b[0m';
+
+class Theme {
+	/**
+	 * @param {Function|null} color - color(paletteKey) => escape sequence; null for no colors
+	 */
+	constructor(color) {
+		this.escapes = new Map();
+		if (!color) {
+			return;
+		}
+		for (const kind of Object.keys(PALETTE)) {
+			const escape = color(PALETTE[kind]);
+			// a palette entry without a color is only a reset.
+			if (escape && escape !== RESET) {
+				this.escapes.set(kind, escape);
+			}
+		}
+	}
+
+	// renders a line (token list) into a string.
+	render(tokens) {
+		let out = '';
+		let open = null;
+		for (const [kind, text] of cat(tokens)) {
+			const escape = this.escapes.get(kind) || null;
+			if (escape !== open) {
+				out += (open ? RESET : '') + (escape || '');
+				open = escape;
+			}
+			out += text;
+		}
+		return open ? out + RESET : out;
+	}
+}
+
+export { K, cat, tok, join, plain, Theme };

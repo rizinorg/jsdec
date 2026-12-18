@@ -18,6 +18,10 @@ import Fold from './fold.js';
 import Lowering, { flatten, reads, writes, hasJump } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
+import { K, cat, tok, join, Theme } from './tokens.js';
+
+const kw = text => tok(K.keyword, text);
+const comment = text => tok(K.comment, text);
 
 // true when the effect is (or ends with) a jump to the given address.
 function jumpsTo(effect, address) {
@@ -259,7 +263,7 @@ class Decompiler {
 	}
 
 	label(address) {
-		return 'label_' + address.toString(16);
+		return tok(K.label, 'label_' + address.toString(16));
 	}
 
 	// address of the block of a structurer node (a block, or the condition of one).
@@ -270,7 +274,7 @@ class Decompiler {
 	cond(node) {
 		const block = this.blocks.get(this.blockOf(node));
 		if (!block.term || !block.term.x) {
-			return '/* unknown condition */ true';
+			return cat(comment('/* unknown condition */'), ' ', kw('true'));
 		}
 		return this.printer.expr(block.term.x);
 	}
@@ -285,7 +289,7 @@ class Decompiler {
 				text = null;
 			}
 			if (text !== null) {
-				return '"' + text + '"';
+				return tok(K.string, '"' + text + '"');
 			}
 		}
 		return this.printer.expr(x);
@@ -295,18 +299,18 @@ class Decompiler {
 	notCond(node) {
 		const block = this.blocks.get(this.blockOf(node));
 		if (!block.term || !block.term.x) {
-			return '/* unknown condition */ false';
+			return cat(comment('/* unknown condition */'), ' ', kw('false'));
 		}
 		return this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x }));
 	}
 
 	callName(target) {
 		if (!target) {
-			return '/* unknown */';
+			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {
-			return functionName(target.value) || 'fcn_' + target.value.toString(16);
+			return tok(K.call, functionName(target.value) || 'fcn_' + target.value.toString(16));
 		}
-		return '(*' + this.printer.wrap(target, 14, false) + ')';
+		return cat('(*', this.printer.wrap(target, 14, false), ')');
 	}
 
 	// renders a jmp inside an effect which could not be lowered.
@@ -314,11 +318,11 @@ class Decompiler {
 		if (dst.op === 'bitv') {
 			if (this.blocks.has(dst.value)) {
 				this.labels.add(dst.value);
-				return 'goto ' + this.label(dst.value) + ';';
+				return cat(kw('goto'), ' ', this.label(dst.value), ';');
 			}
-			return 'goto ' + hex(dst.value) + ';';
+			return cat(kw('goto'), ' ', tok(K.number, hex(dst.value)), ';');
 		}
-		return 'goto *' + this.printer.expr(dst) + ';';
+		return cat(kw('goto'), ' *', this.printer.expr(dst), ';');
 	}
 
 	stmt(s, ind) {
@@ -329,24 +333,24 @@ class Decompiler {
 					// x = x: a copy kept for a phi, it does nothing without the versions.
 					return [];
 				}
-				return [ind + s.name + ' = ' + printer.expr(s.x) + ';'];
+				return [cat(ind, printer.variable(s.name), ' = ', printer.expr(s.x), ';')];
 			case 'store':
-				return [ind + printer.destination(s.key, s.bits) + ' = ' + printer.expr(s.value) + ';'];
+				return [cat(ind, printer.destination(s.key, s.bits), ' = ', printer.expr(s.value), ';')];
 			case 'call': {
-				const result = this.ssa.callResult(s) ? s.ret + ' = ' : '';
-				const name = s.name || this.callName(s.target);
-				return [ind + result + name + ' (' + s.args.map(x => this.argument(x)).join(', ') + ');'];
+				const result = this.ssa.callResult(s) ? cat(printer.variable(s.ret), ' = ') : null;
+				const name = s.name ? tok(K.call, s.name) : this.callName(s.target);
+				return [cat(ind, result, name, ' (', join(s.args.map(x => this.argument(x)), ', '), ');')];
 			}
 			case 'effect':
 				if (!s.il) {
-					return [ind + '/* no il: ' + s.op.disasm + ' */'];
+					return [cat(ind, comment('/* no il: ' + s.op.disasm + ' */'))];
 				}
 				if (s.cond) {
 					return printer.branch(printer.expr(s.cond), s.il, ind, dst => this.jump(dst), Fold.pure({ op: 'inv', x: s.cond }));
 				}
 				return printer.effect(s.il, ind, dst => this.jump(dst));
 			default:
-				return [ind + '/* unknown statement ' + s.kind + ' */'];
+				return [cat(ind, comment('/* unknown statement ' + s.kind + ' */'))];
 		}
 	}
 
@@ -358,23 +362,23 @@ class Decompiler {
 		switch (t.kind) {
 			case 'return':
 				if (!t.x || this.ssa.isEntryValue(t.x)) {
-					return [ind + 'return;'];
+					return [cat(ind, kw('return'), ';')];
 				}
-				return [ind + 'return ' + printer.expr(t.x) + ';'];
+				return [cat(ind, kw('return'), ' ', printer.expr(t.x), ';')];
 			case 'tail':
-				return [ind + 'return ' + this.callName(t.target) + ' (); // tail call'];
+				return [cat(ind, kw('return'), ' ', this.callName(t.target), ' (); ', comment('// tail call'))];
 			case 'goto':
-				return [ind + 'goto *' + printer.expr(t.x) + ';'];
+				return [cat(ind, kw('goto'), ' *', printer.expr(t.x), ';')];
 			case 'switch': {
 				// a guarded switch falls through to the default case (the next block).
 				const inner = t.guard ? ind + INDENT : ind;
-				const lines = [inner + 'switch (' + printer.expr(t.x) + ') {'];
+				const lines = [cat(inner, kw('switch'), ' (', printer.expr(t.x), ') {')];
 				t.cases.forEach(c => {
 					this.labels.add(c.jump);
-					lines.push(inner + 'case ' + c.value + ':', inner + INDENT + 'goto ' + this.label(c.jump) + ';');
+					lines.push(cat(inner, kw('case'), ' ', tok(K.number, String(c.value)), ':'), cat(inner + INDENT, kw('goto'), ' ', this.label(c.jump), ';'));
 				});
-				lines.push(inner + '}');
-				return t.guard ? [ind + 'if (' + printer.expr(t.guard) + ') {'].concat(lines, [ind + '}']) : lines;
+				lines.push(cat(inner, '}'));
+				return t.guard ? [cat(ind, kw('if'), ' (', printer.expr(t.guard), ') {')].concat(lines, [cat(ind, '}')]) : lines;
 			}
 			default:
 				// cond is printed by the structurer
@@ -389,7 +393,7 @@ class Decompiler {
 		block.stmts.forEach(s => {
 			if (this.asm && s.op !== op) {
 				op = s.op;
-				lines.push(ind + '// ' + hex(op.offset) + ': ' + op.disasm);
+				lines.push(cat(ind, comment('// ' + hex(op.offset) + ': ' + op.disasm)));
 			}
 			lines.push(...this.stmt(s, ind));
 		});
@@ -400,7 +404,7 @@ class Decompiler {
 		const block = this.blocks.get(address);
 		const lines = [];
 		if (this.labels.has(address)) {
-			lines.push(ind.slice(INDENT.length) + this.label(address) + ':');
+			lines.push(cat(ind.slice(INDENT.length), this.label(address), ':'));
 		}
 		return lines.concat(this.lines(block, ind));
 	}
@@ -448,16 +452,21 @@ class Decompiler {
 			const block = this.blocks.get(a);
 			body.push(...this.blockLines(a, INDENT));
 			if (block.conditional) {
-				body.push(INDENT + 'if (' + this.cond(a) + ') goto ' + this.label(block.jump) + '; else goto ' + this.label(block.fail) + ';');
+				const GOTO = kw('goto');
+				body.push(cat(INDENT, kw('if'), ' (', this.cond(a), ') ', GOTO, ' ', this.label(block.jump), '; ', kw('else'), ' ', GOTO, ' ', this.label(block.fail), ';'));
 			} else if (block.jump !== undefined) {
-				body.push(INDENT + 'goto ' + this.label(block.jump) + ';');
+				body.push(cat(INDENT, kw('goto'), ' ', this.label(block.jump), ';'));
 			}
 		});
-		const locals = this.ssa.stackVariables().map(v => INDENT + uint(v.bits) + ' ' + v.name + (v.size ? '[' + hex(v.size) + ']' : '') + ';');
+		const locals = this.ssa.stackVariables().map(v => {
+			const size = v.size ? cat('[', tok(K.number, hex(v.size)), ']') : null;
+			return cat(INDENT, tok(K.type, uint(v.bits)), ' ', tok(K.variable, v.name), size, ';');
+		});
 		if (locals.length > 0) {
-			locals.push('');
+			locals.push(cat(''));
 		}
-		return ['void ' + this.graph.name + ' (void) {'].concat(locals, body, ['}']);
+		const VOID = tok(K.type, 'void');
+		return [cat(VOID, ' ', tok(K.function, this.graph.name), ' (', VOID, ') {')].concat(locals, body, [cat('}')]);
 	}
 }
 
@@ -489,11 +498,6 @@ function collectExpr(e, emitted) {
 	}
 }
 
-// paints in green the comments (both /* ... */ and // ...) of a line.
-function colorComments(line) {
-	return line.replace(/\/\*.*?\*\/|\/\/.*$/g, m => '\x1b[32m' + m + '\x1b[0m');
-}
-
 export default function main() {
 	try {
 		const context = rizin.il_context();
@@ -515,11 +519,9 @@ export default function main() {
 			return constants.get(key);
 		});
 		const decompiler = new Decompiler(context, graph);
-		let lines = ['/* jsdec pseudo code output (RzIL, experimental) */'].concat(decompiler.decompile());
-		if (rizin.config_int('scr.color') > 0) {
-			lines = lines.map(colorComments);
-		}
-		console.log(lines.join('\n'));
+		const lines = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
+		const theme = new Theme(rizin.config_int('scr.color') > 0 ? key => rizin.il_color(key) : null);
+		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
 		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));
 	}
