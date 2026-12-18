@@ -170,6 +170,17 @@ function mayBeAddress(e) {
 	return isVar(e) || (!!e && e.op === 'addrof');
 }
 
+// nodes of an expression, used to limit the copies of the local variables.
+function size(e) {
+	if (!e || typeof e !== 'object') {
+		return 0;
+	}
+	return 1 + Object.keys(e).reduce((n, k) => n + (k === 'op' ? 0 : size(e[k])), 0);
+}
+
+// maximum number of nodes added by copying a local variable in its uses.
+const LOCAL_COPY_BUDGET = 24;
+
 // cheap boolean comparisons (i.e. the flags)
 function isComparison(e) {
 	return isCheap(e) && ['eq', 'ule', 'ult', 'sle', 'slt', 'inv'].includes(e.op);
@@ -524,7 +535,14 @@ export default class SSA {
 				sites.get(name).add(a);
 			}));
 		}
+		// the local variables of the instructions never live across the blocks: no phis.
+		const locals = new Set();
+		const globals = new Set();
+		this.rpo.forEach(a => this.blocks.get(a).stmts.forEach(s => defsOf(s).forEach(name => (s.kind === 'assign' && s.local ? locals : globals).add(name))));
 		sites.forEach((defined, name) => {
+			if (locals.has(name) && !globals.has(name)) {
+				return;
+			}
 			const work = Array.from(defined);
 			const placed = new Set();
 			while (work.length) {
@@ -695,7 +713,9 @@ export default class SSA {
 					}
 					continue;
 				}
-				if (!isCheap(s.x) && list.length > 1) {
+				// a local variable of an instruction is copied in all its uses when they are few and small.
+				const copies = s.local && size(s.x) * (list.length - 1) <= LOCAL_COPY_BUDGET;
+				if (!isCheap(s.x) && list.length > 1 && !copies) {
 					continue;
 				}
 				const position = u => {
@@ -715,7 +735,7 @@ export default class SSA {
 				const all = list.length > 0 && inlinable.length === list.length;
 				// an assignment used more than once is inlined only when it disappears,
 				// except comparisons (flags), which are always inlined into the conditions.
-				if (!all && list.length > 1 && !isComparison(s.x)) {
+				if (!all && list.length > 1 && (copies || !isComparison(s.x))) {
 					continue;
 				}
 				if (!all && list.length > 1) {

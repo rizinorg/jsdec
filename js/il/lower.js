@@ -5,7 +5,7 @@
  * Lowers the RzIL effects of a block into a list of statements plus a terminator.
  *
  * Statements:
- *   { kind: 'assign', name, x, bits }          name = x
+ *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
  *   { kind: 'call', target, name, args, hidden, sp, stack, defs, ret }
  *                                              [ret =] target (args...); sp and stack are
@@ -296,7 +296,8 @@ export default class Lowering {
 				if (e.local) {
 					this.printer.locals.set(e.name, bits);
 				}
-				this.push({ kind: 'assign', name: e.name, x, bits });
+				// a local variable lives only within the instruction (setl).
+				this.push({ kind: 'assign', name: e.name, x, bits, local: !!e.local });
 				this.defined.add(e.name);
 				break;
 			}

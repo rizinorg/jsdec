@@ -124,6 +124,10 @@ function combineCompare(n) {
 		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && sameEq(other, cmp.x, cmp.y)) {
 			return { op: cmp.op === 'ult' ? 'ule' : 'sle', x: cmp.x, y: cmp.y, mirror: cmp.mirror };
 		}
+		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && other.op === cmp.op && equal(cmp.x, other.y) && equal(cmp.y, other.x)) {
+			// a < b || b < a => a != b
+			return pure({ op: 'inv', x: { op: 'eq', x: cmp.x, y: cmp.y } });
+		}
 	}
 	return null;
 }
@@ -153,6 +157,10 @@ function uses(e, name) {
 	}
 	let count = 0;
 	for (const k of Object.keys(e)) {
+		if (k === 'fill' && e.op === 'cast' && e.fill && e.fill.op === 'msb' && equal(e.fill.x, e.x)) {
+			// sign extension, cast(n, msb(v), v): printed as (intN_t)v, v counts once.
+			continue;
+		}
 		if (k === 'op' || (e.op === 'let' && e.name === name && k === 'body')) {
 			// the inner let shadows the name.
 			continue;
@@ -223,6 +231,9 @@ function setMemory(reader) {
 	memory = reader;
 }
 
+// operations on bitvectors
+const BITVECTOR_OPS = ['append', 'cast', 'add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot'];
+
 const PURE_KEYS = ['x', 'y', 'z', 'cond', 'fill', 'key', 'body', 'rmode'];
 const EFFECT_KEYS = ['t', 'f', 'data', 'ctrl'];
 
@@ -239,6 +250,14 @@ function pure(e) {
 			n[k] = pure(n[k]);
 		}
 	});
+	if (BITVECTOR_OPS.includes(n.op)) {
+		// a boolean constant used as a bitvector (i.e. c ? 1 : 0 folded to c) is a 1 bit constant.
+		['x', 'y'].forEach(k => {
+			if (n[k] && (n[k].op === 'b0' || n[k].op === 'b1')) {
+				n[k] = bitv(n[k].op === 'b1' ? 1n : 0n, 1);
+			}
+		});
+	}
 	const { x, y } = n;
 	const distributed = distribute(n);
 	if (distributed) {
@@ -258,10 +277,12 @@ function pure(e) {
 			return pure({ op: 'cast', bits: 2 * k, fill: { op: 'b0' }, x: v });
 		}
 	}
-	if (n.op === 'logand' && isConst(y) && x && x.op === 'append' && isConst(x.x) && x.y && x.y.bits !== undefined) {
-		// APPEND(c, low) & k => constant when k does not select bits of low
-		if ((y.value & mask(x.y.bits)) === 0n) {
-			return bitv((x.x.value << BigInt(x.y.bits)) & y.value, y.bits);
+	if (n.op === 'logand' && isConst(y) && x && x.op === 'append' && isConst(x.x) && y.bits > x.x.bits) {
+		// APPEND(c, low) & k => constant when k does not select bits of low;
+		// k has the width of the append, so low has the remaining bits.
+		const low = y.bits - x.x.bits;
+		if ((y.value & mask(low)) === 0n) {
+			return bitv((x.x.value << BigInt(low)) & y.value, y.bits);
 		}
 	}
 		const zero = e => isConst(e) && e.value === 0n;
@@ -373,6 +394,10 @@ function pure(e) {
 			}
 			if (isBool(n.cond)) {
 				return n.cond.op === 'b1' ? x : y;
+			}
+			if (isConst(x) && isConst(y) && x.bits === 1 && y.bits === 1 && x.value !== y.value) {
+				// c ? 1 : 0 (1 bit) => c
+				return x.value ? n.cond : pure({ op: 'inv', x: n.cond });
 			}
 			if (isBool(x) && isBool(y) && x.op !== y.op) {
 				// c ? true : false => c
