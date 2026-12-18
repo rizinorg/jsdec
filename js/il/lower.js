@@ -185,6 +185,9 @@ export default class Lowering {
 				this.push({ kind: 'effect', il: null, uses: [], defs: [] });
 				return;
 			}
+			if (this.callsNext(op)) {
+				return;
+			}
 			if (op.call) {
 				this.call(op);
 				return;
@@ -229,6 +232,26 @@ export default class Lowering {
 			return { kind: 'switch', x, cases: block.cases, op };
 		}
 		return { kind: 'goto', x, op };
+	}
+
+	/**
+	 * A call to the next instruction only pushes the return address (i.e. avr
+	 * rcall .+0, used to reserve stack space): its jump is dropped. Returns
+	 * true when the instruction was lowered.
+	 */
+	callsNext(op) {
+		const list = flatten(op.il);
+		const jmp = list[list.length - 1];
+		// a push of the return address and an unconditional jump to the next instruction.
+		if (!jmp || jmp.op !== 'jmp' || !jmp.dst || jmp.dst.op !== 'bitv' || typeof op.size !== 'number') {
+			return false;
+		} else if (jmp.dst.value !== op.offset + BigInt(op.size)) {
+			return false;
+		} else if (!list.slice(0, -1).some(e => e.op === 'store' || e.op === 'storew')) {
+			return false;
+		}
+		list.slice(0, -1).forEach(e => this.effect(e));
+		return true;
 	}
 
 	call(op) {

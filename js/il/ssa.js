@@ -159,7 +159,7 @@ function decompose(key) {
 	return { base: key, offset: 0n };
 }
 
-// x, x + c, x - c (and their casts): the values which can be a stack address.
+// x, &var, x + c, x - c (and their casts): the values which can be a stack address.
 function mayBeAddress(e) {
 	if (e && e.op === 'cast') {
 		e = e.x;
@@ -167,7 +167,7 @@ function mayBeAddress(e) {
 	if (e && (e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
 		e = e.x;
 	}
-	return isVar(e);
+	return isVar(e) || (!!e && e.op === 'addrof');
 }
 
 // cheap boolean comparisons (i.e. the flags)
@@ -217,7 +217,7 @@ export default class SSA {
 		if (x.base && y.base && Fold.equal(x.base, y.base)) {
 			return overlap();
 		}
-		const isStack = base => !!base && isVar(base) && this.stack.has(base.name);
+		const isStack = base => !!base && ((isVar(base) && this.stack.has(base.name)) || base.op === 'addrof');
 		if ((!x.base && isStack(y.base)) || (!y.base && isStack(x.base))) {
 			return false;
 		}
@@ -246,7 +246,7 @@ export default class SSA {
 		}
 		// the stack slots which become variables need their own versions.
 		this.locals = new StackVariables(this, roots, this.sp, this.slot * 8, this.stackArgs).run();
-		if (this.locals.size > 0) {
+		if (this.locals.promoted.size + this.locals.named.size > 0) {
 			this.construct();
 			this.simplify();
 		}
@@ -302,17 +302,34 @@ export default class SSA {
 	}
 
 	/**
-	 * Stack variables still used after the simplifications: [{ name, bits }] sorted by name.
+	 * Stack variables still used after the simplifications: [{ name, bits, size }]
+	 * sorted by name; size is set for the arrays (objects known only by their address).
 	 */
 	stackVariables() {
 		const names = new Set();
-		this.blocks.forEach(b => b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
-			defsOf(s).forEach(n => names.add(n));
-			roots(s).forEach(([o, k]) => visit(o[k], node => names.add(node.name)));
-		}));
-		return Array.from(this.locals || [])
-			.filter(([name]) => names.has(name))
-			.map(([name, bits]) => ({ name, bits }))
+		const found = e => {
+			if (!e || typeof e !== 'object') {
+				return;
+			}
+			if (isVar(e) || e.op === 'addrof') {
+				names.add(e.name);
+			}
+			Object.keys(e).forEach(k => k !== 'op' && found(e[k]));
+		};
+		this.blocks.forEach(b =>
+			b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
+				defsOf(s).forEach(n => names.add(n));
+				roots(s).forEach(([o, k]) => found(o[k]));
+			})
+		);
+		if (!this.locals) {
+			return [];
+		}
+		const promoted = Array.from(this.locals.promoted).map(([name, bits]) => ({ name, bits, size: null }));
+		const named = Array.from(this.locals.named).map(([name, v]) => ({ name, bits: v.bits, size: v.size }));
+		return promoted
+			.concat(named)
+			.filter(v => names.has(v.name))
 			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	}
 

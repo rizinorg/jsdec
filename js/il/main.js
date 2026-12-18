@@ -262,8 +262,13 @@ class Decompiler {
 		return 'label_' + address.toString(16);
 	}
 
+	// address of the block of a structurer node (a block, or the condition of one).
+	blockOf(node) {
+		return this.condNodes.has(node) ? this.condNodes.get(node) : node;
+	}
+
 	cond(node) {
-		const block = this.blocks.get(this.condNodes.get(node) || node);
+		const block = this.blocks.get(this.blockOf(node));
 		if (!block.term || !block.term.x) {
 			return '/* unknown condition */ true';
 		}
@@ -288,7 +293,7 @@ class Decompiler {
 
 	// negated condition of a conditional block.
 	notCond(node) {
-		const block = this.blocks.get(this.condNodes.get(node) || node);
+		const block = this.blocks.get(this.blockOf(node));
 		if (!block.term || !block.term.x) {
 			return '/* unknown condition */ false';
 		}
@@ -326,7 +331,7 @@ class Decompiler {
 				}
 				return [ind + s.name + ' = ' + printer.expr(s.x) + ';'];
 			case 'store':
-				return [ind + '*(' + (s.bits ? uint(s.bits) : 'void') + ' *)' + printer.address(s.key) + ' = ' + printer.expr(s.value) + ';'];
+				return [ind + printer.destination(s.key, s.bits) + ' = ' + printer.expr(s.value) + ';'];
 			case 'call': {
 				const result = this.ssa.callResult(s) ? s.ret + ' = ' : '';
 				const name = s.name || this.callName(s.target);
@@ -436,7 +441,7 @@ class Decompiler {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
 			block: (address, ind) => this.blockLines(address, ind),
-			label: node => this.label(this.condNodes.get(node) || node),
+			label: node => this.label(this.blockOf(node)),
 		};
 		const body = Structurer.printAst(ast, hooks, INDENT);
 		unreached.forEach(a => {
@@ -448,7 +453,7 @@ class Decompiler {
 				body.push(INDENT + 'goto ' + this.label(block.jump) + ';');
 			}
 		});
-		const locals = this.ssa.stackVariables().map(v => INDENT + uint(v.bits) + ' ' + v.name + ';');
+		const locals = this.ssa.stackVariables().map(v => INDENT + uint(v.bits) + ' ' + v.name + (v.size ? '[' + hex(v.size) + ']' : '') + ';');
 		if (locals.length > 0) {
 			locals.push('');
 		}

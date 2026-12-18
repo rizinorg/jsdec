@@ -93,6 +93,8 @@ export default class ILPrinter {
 				return e.bits;
 			case 'load':
 				return 8;
+			case 'addrof':
+				return e.bits;
 			case 'append':
 				return this.width(e.x) + this.width(e.y);
 			case 'ite':
@@ -206,9 +208,16 @@ export default class ILPrinter {
 			case 'let':
 				return this.withLet(e, () => primary('(' + e.name + ' = ' + this.expr(e.x) + ', ' + this.expr(e.body) + ')'));
 			case 'load':
-				return { s: '*(uint8_t *)' + this.wrap(e.key, P.unary, false), p: P.unary };
-			case 'loadw':
-				return { s: '*(' + uint(e.bits) + ' *)' + this.wrap(e.key, P.unary, false), p: P.unary };
+			case 'loadw': {
+				const bits = e.op === 'load' ? 8 : e.bits;
+				if (e.key && e.key.op === 'addrof' && e.key.size === bits) {
+					// stack variable whose address escapes
+					return primary(e.key.name);
+				}
+				return { s: '*(' + uint(bits) + ' *)' + this.wrap(e.key, P.unary, false), p: P.unary };
+			}
+			case 'addrof':
+				return { s: '&' + e.name, p: P.unary };
 			default:
 				return primary(this.call(e));
 		}
@@ -372,6 +381,17 @@ export default class ILPrinter {
 
 	address(key) {
 		return this.wrap(key, P.unary, false);
+	}
+
+	/**
+	 * Destination of a store of bits: the variable for a stack variable whose
+	 * address escapes, otherwise *(uintN_t *)key.
+	 */
+	destination(key, bits) {
+		if (key && key.op === 'addrof' && key.size === bits) {
+			return key.name;
+		}
+		return '*(' + (bits ? uint(bits) : 'void') + ' *)' + this.address(key);
 	}
 }
 

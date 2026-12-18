@@ -271,9 +271,13 @@ function pure(e) {
 		// a - b == 0 => a == b
 		return pure({ op: 'eq', x: x.x, y: x.y });
 	}
-		if ((n.op === 'logand' || n.op === 'logor') && equal(x, y)) {
+	if ((n.op === 'logand' || n.op === 'logor') && equal(x, y)) {
 		// x & x => x
 		return x;
+	}
+	if ((n.op === 'logxor' || n.op === 'sub') && equal(x, y) && width(x)) {
+		// x ^ x => 0, x - x => 0 (i.e. xor eax, eax)
+		return bitv(0n, width(x));
 	}
 	if (n.op === 'cast' && x && x.op === 'cast' && x.bits >= n.bits) {
 		// (uint32_t)(uint64_t)y => (uint32_t)y

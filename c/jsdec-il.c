@@ -652,14 +652,20 @@ RIZIN_NATIVE(il_callee) {
 
 /**
  * True when the memory is read only: the permissions of the section are used
- * when there is one, because the maps of the writable segments can be read only.
+ * when the binary has sections, because the maps of the writable segments can
+ * be read only; the maps are used only without sections.
  */
 static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 	RzBinObject *obj = rz_bin_cur_object(core->bin);
-	RzBinSection *section = obj ? rz_bin_get_section_at(obj, addr, true) : NULL;
-	if (section) {
+	const RzPVector *sections = obj ? rz_bin_object_get_sections_all(obj) : NULL;
+	if (sections && !rz_pvector_empty(sections)) {
+		// outside of the sections there are headers or segment relative accesses (i.e. fs:[0x28]).
+		RzBinSection *section = rz_bin_get_section_at(obj, addr, true);
+		if (!section || section->is_segment) {
+			return false;
+		}
 		ut64 end = section->vaddr + section->vsize;
-		return section->is_segment == false && addr + size <= end && (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
+		return addr + size <= end && (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
 	}
 	RzIOMap *first = rz_io_map_get(core->io, addr);
 	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);

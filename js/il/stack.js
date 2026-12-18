@@ -5,17 +5,25 @@
  * Stack variables: the memory accesses at a constant offset from the stack
  * pointer at the function entry become variables (var_<hex> below it,
  * arg_<hex> above it), when the address of the slot never escapes.
+ * The slots whose address escapes keep their memory semantics, but they are
+ * named too: their accesses print as the variable and their address as &var.
  *
  * Runs on the SSA form: every version of every variable gets its offset from
  * the entry stack pointer (when it has one), then the accesses are collected
- * and the promotable slots are rewritten. The SSA has to be built again after.
+ * and the slots are rewritten. The SSA has to be built again after.
+ *
+ * Offsets are { off, anchor }: anchor is null for the entry stack pointer,
+ * otherwise it names an aligned stack pointer (and esp, 0xfffffff0), which is
+ * below its offset by 0..slack bytes. Offsets of the same anchor are exact
+ * between them; offsets of different anchors are compared as ranges.
  */
 
 import { isVar } from './lower.js';
 
 const key = (name, ver) => name + '#' + ver;
-// lattice of the offsets: undefined (not known yet), null (not an offset), BigInt
+// lattice of the offsets: undefined (not known yet), null (not an offset), { off, anchor }
 const BOTTOM = null;
+const MAX_ALIGNMENT = 0x1000n;
 
 // calls fn(node, parent, k) on every node of the expression (parent[k] === node).
 function walk(parent, k, fn) {
@@ -29,10 +37,15 @@ function walk(parent, k, fn) {
 	Object.keys(e).forEach(c => c !== 'op' && walk(e, c, fn));
 }
 
-function hexName(prefix, offset) {
+function hexName(offset) {
 	const abs = offset < 0n ? -offset : offset;
-	return prefix + abs.toString(16);
+	return (offset < 0n ? 'var_' : 'arg_') + abs.toString(16);
 }
+
+const same = (a, b) => a === b || (!!a && !!b && a.off === b.off && a.anchor === b.anchor);
+const min = list => list.reduce((a, b) => (a < b ? a : b));
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 
 export default class StackVariables {
 	/**
@@ -44,21 +57,37 @@ export default class StackVariables {
 	 */
 	constructor(ssa, roots, sp, bits, stackArgs) {
 		this.ssa = ssa;
-		this.stackArgs = stackArgs;
-		this.bits = bits;
 		this.roots = roots;
 		this.sp = sp;
+		this.bits = bits;
+		this.stackArgs = stackArgs;
 		this.offsets = new Map();
+		// anchor => slack (the aligned value is up to slack bytes below its offset)
+		this.anchors = new Map();
 	}
 
-	// offset of the expression from the entry stack pointer: BigInt, null or undefined.
+	slack(anchor) {
+		return anchor === null ? 0n : this.anchors.get(anchor);
+	}
+
+	// alignment mask (~(2^k - 1)) => 2^k - 1, otherwise null
+	alignment(mask) {
+		if (!mask || mask.op !== 'bitv') {
+			return null;
+		}
+		const all = (1n << BigInt(mask.bits)) - 1n;
+		const low = ~mask.value & all;
+		return low > 0n && low < MAX_ALIGNMENT && (low & (low + 1n)) === 0n ? low : null;
+	}
+
+	// offset of the expression from the entry stack pointer: { off, anchor }, null or undefined.
 	offset(e) {
 		if (!e) {
 			return BOTTOM;
 		}
 		if (isVar(e)) {
 			if (e.name === this.sp && e.ver === 0) {
-				return 0n;
+				return { off: 0n, anchor: null };
 			}
 			const k = key(e.name, e.ver);
 			return this.offsets.has(k) ? this.offsets.get(k) : this.ssa.defs.has(k) ? undefined : BOTTOM;
@@ -69,11 +98,22 @@ export default class StackVariables {
 		}
 		if ((e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
 			const base = this.offset(e.x);
-			if (typeof base !== 'bigint') {
+			if (!base) {
 				return base;
 			}
 			const value = BigInt.asIntN(e.y.bits, e.y.value);
-			return e.op === 'add' ? base + value : base - value;
+			return { off: e.op === 'add' ? base.off + value : base.off - value, anchor: base.anchor };
+		}
+		const low = e.op === 'logand' ? this.alignment(e.y) : null;
+		if (low !== null) {
+			// aligned stack pointer: a new anchor, below the offset by 0..low bytes.
+			const base = this.offset(e.x);
+			if (!base) {
+				return base;
+			}
+			const anchor = json(e);
+			this.anchors.set(anchor, this.slack(base.anchor) + low);
+			return { off: base.off, anchor };
 		}
 		return BOTTOM;
 	}
@@ -89,23 +129,26 @@ export default class StackVariables {
 				if (s.kind === 'assign' && s.name === name) {
 					value = this.offset(s.x);
 				} else if (s.kind === 'phi') {
-					const args = Array.from(s.args.values()).map(a => this.offset(a));
-					const known = args.filter(a => a !== undefined);
+					const known = Array.from(s.args.values())
+						.map(a => this.offset(a))
+						.filter(a => a !== undefined);
 					if (known.length < 1) {
 						value = undefined;
-					} else if (known.every(a => typeof a === 'bigint' && a === known[0])) {
-						value = known[0];
 					} else {
-						value = BOTTOM;
+						value = known.every(a => a && same(a, known[0])) ? known[0] : BOTTOM;
 					}
 				} else {
 					value = BOTTOM;
 				}
-				if (value !== undefined && this.offsets.get(k) !== value) {
-					// the values only go down (unknown => offset => bottom).
-					const old = this.offsets.get(k);
-					this.offsets.set(k, old === undefined || old === value ? value : BOTTOM);
-					changed = changed || old !== this.offsets.get(k);
+				if (value === undefined) {
+					continue;
+				}
+				// the values only go down (unknown => offset => bottom).
+				const old = this.offsets.get(k);
+				const next = old === undefined || same(old, value) ? value : BOTTOM;
+				if (!same(old, next)) {
+					this.offsets.set(k, next);
+					changed = true;
 				}
 			}
 		}
@@ -121,25 +164,26 @@ export default class StackVariables {
 		this.accesses = [];
 		this.escapes = [];
 		let ok = true;
-		const stackish = e => typeof this.offset(e) === 'bigint';
-		const expression = (parent, k) => walk(parent, k, (e, p, c) => {
-			if (e.op === 'load' || e.op === 'loadw') {
-				const offset = this.offset(e.key);
-				if (typeof offset === 'bigint') {
-					this.accesses.push({ offset, bits: e.op === 'load' ? 8 : e.bits, node: e, parent: p, k: c });
+		const stackish = e => !!this.offset(e);
+		const expression = (parent, k) =>
+			walk(parent, k, (e, p, c) => {
+				if (e.op === 'load' || e.op === 'loadw') {
+					const at = this.offset(e.key);
+					if (at) {
+						this.accesses.push({ at, bits: e.op === 'load' ? 8 : e.bits, load: e, parent: p, k: c });
+						return false;
+					}
+					return true;
+				}
+				if (isVar(e) && e.name === this.sp && this.offset(e) === BOTTOM) {
+					ok = false;
+				}
+				if (stackish(e)) {
+					this.escapes.push({ at: this.offset(e), parent: p, k: c });
 					return false;
 				}
 				return true;
-			}
-			if (isVar(e) && e.name === this.sp && this.offset(e) === BOTTOM) {
-				ok = false;
-			}
-			if (stackish(e)) {
-				this.escapes.push(this.offset(e));
-				return false;
-			}
-			return true;
-		});
+			});
 		for (const a of this.ssa.rpo) {
 			const block = this.ssa.blocks.get(a);
 			const stmts = block.stmts.concat(block.term ? [block.term] : []);
@@ -155,13 +199,12 @@ export default class StackVariables {
 				}
 				if (s.kind === 'assign' && stackish(s.x)) {
 					// a copy of a stack address (i.e. the frame pointer): followed by its uses.
-					walk(s, 'x', e => !stackish(e));
 					continue;
 				}
 				if (s.kind === 'store') {
-					const offset = this.offset(s.key);
-					if (typeof offset === 'bigint') {
-						this.accesses.push({ offset, bits: s.bits || 8, store: s });
+					const at = this.offset(s.key);
+					if (at) {
+						this.accesses.push({ at, bits: s.bits || 8, store: s });
 					} else {
 						expression(s, 'key');
 					}
@@ -175,96 +218,173 @@ export default class StackVariables {
 	}
 
 	/**
-	 * Slots which can become variables: same size in all the accesses, no
-	 * overlap with other accesses, and not part of an object whose address
-	 * escapes. The size of such object is unknown, so it covers everything from
+	 * Groups the accesses by slot (anchor and offset) and decides what each
+	 * slot becomes:
+	 * - promoted: same size in all the accesses, no overlap with other slots,
+	 *   not part of an object whose address escapes; with the arguments on the
+	 *   stack it must be read too (otherwise it can be an argument of a call),
+	 *   except the saved registers;
+	 * - named: like promoted, but part of an escaping object (memory semantics);
+	 * - nothing: the accesses stay as they are.
+	 * The size of an escaping object is unknown, so it covers everything from
 	 * the escaping address to the next escaping one, to the area where the
 	 * registers are saved (stores of entry values) or to the entry stack pointer.
-	 * With the arguments on the stack, the slots which are never read stay in
-	 * memory, because they can be arguments of a call.
 	 */
-	slots() {
-		const saved = new Set();
-		const other = new Set();
-		const loaded = new Set();
+	classify() {
+		const slots = new Map();
+		const slotOf = at => {
+			const id = (at.anchor || '') + '@' + at.off;
+			if (!slots.has(id)) {
+				slots.set(id, { id, off: at.off, anchor: at.anchor, sizes: new Set(), loaded: false, saved: 0, other: 0 });
+			}
+			return slots.get(id);
+		};
 		this.accesses.forEach(a => {
-			if (!a.store) {
-				loaded.add(a.offset);
+			const slot = slotOf(a.at);
+			slot.sizes.add(a.bits);
+			if (a.load) {
+				slot.loaded = true;
 				return;
 			}
 			// i.e. *(sp - 8) = rbp or *(sp - 0x14) = (uint32_t)edi
 			const v = a.store.value && a.store.value.op === 'cast' ? a.store.value.x : a.store.value;
-			(isVar(v) && v.ver === 0 && v.name !== this.sp ? saved : other).add(a.offset);
-		});
-		const saves = Array.from(saved).filter(o => !other.has(o));
-		const escapes = this.escapes.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-		const sizes = new Map();
-		this.accesses.forEach(a => {
-			if (!sizes.has(a.offset)) {
-				sizes.set(a.offset, new Set());
+			if (isVar(v) && v.ver === 0 && v.name !== this.sp) {
+				slot.saved++;
+			} else {
+				slot.other++;
 			}
-			sizes.get(a.offset).add(a.bits);
 		});
-		const offsets = Array.from(sizes.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		const list = Array.from(slots.values());
+		list.forEach(s => {
+			s.size = BigInt(Math.max(...s.sizes) / 8);
+			// the possible bytes, from the entry stack pointer
+			s.lo = s.off - this.slack(s.anchor);
+			s.hi = s.off + s.size;
+		});
+		const overlap = (a, b) => (a.anchor === b.anchor ? a.off < b.hi && b.off < a.hi : a.lo < b.hi && b.lo < a.hi);
 		const bad = new Set();
-		escapes.forEach(o => {
-			const ends = escapes.filter(x => x > o).concat(saves.filter(x => x > o), o < 0n ? [0n] : []);
-			const end = ends.length ? ends.reduce((a, b) => (a < b ? a : b)) : null;
-			offsets.forEach(x => x >= o && (end === null || x < end) && bad.add(x));
-		});
-		if (this.stackArgs) {
-			offsets.forEach(x => !loaded.has(x) && bad.add(x));
-		}
-		const slots = new Map();
-		offsets.forEach((o, i) => {
-			const bits = Array.from(sizes.get(o));
-			if (bad.has(o) || bits.length !== 1 || bits[0] % 8 !== 0) {
-				return;
+		const escaped = new Set();
+		list.forEach(s => {
+			if (s.sizes.size !== 1 || Number(s.size) * 8 !== Math.max(...s.sizes) || list.some(o => o !== s && overlap(s, o))) {
+				bad.add(s);
 			}
-			const end = o + BigInt(bits[0] / 8);
-			const prev = offsets[i - 1];
-			const next = offsets[i + 1];
-			const prevEnd = prev === undefined ? null : prev + BigInt(Math.max(...sizes.get(prev)) / 8);
-			if ((next !== undefined && next < end) || (prevEnd !== null && prevEnd > o)) {
-				return;
-			}
-			slots.set(o, { name: hexName(o < 0n ? 'var_' : 'arg_', o), bits: bits[0] });
 		});
-		return slots;
+		// escaping objects, as ranges of possible bytes
+		const saves = list.filter(s => s.saved > 0 && s.other < 1).map(s => s.lo);
+		const starts = this.escapes.map(e => e.at.off - this.slack(e.at.anchor));
+		starts.forEach(start => {
+			const ends = starts.filter(x => x > start).concat(saves.filter(x => x > start), start < 0n ? [0n] : []);
+			const end = ends.length ? min(ends) : null;
+			list.forEach(s => s.hi > start && (end === null || s.lo < end) && escaped.add(s));
+		});
+		list.forEach(s => {
+			if (bad.has(s)) {
+				s.kind = null;
+			} else if (escaped.has(s) || (this.stackArgs && !s.loaded && !(s.saved > 0 && s.other < 1))) {
+				s.kind = 'named';
+			} else {
+				s.kind = 'promoted';
+			}
+		});
+		this.slots = slots;
+		this.names(list);
+	}
+
+	// names of the slots and of the escaping addresses (unique).
+	names(list) {
+		const used = new Map();
+		const name = (off, anchor) => {
+			const id = (anchor || '') + '@' + off;
+			let base = hexName(off);
+			let n = base;
+			for (let i = 1; used.has(n) && used.get(n) !== id; i++) {
+				n = base + '_' + i;
+			}
+			used.set(n, id);
+			return n;
+		};
+		list.filter(s => s.kind).forEach(s => {
+			s.name = name(s.off, s.anchor);
+		});
+		this.escapes.forEach(e => {
+			const slot = this.slots.get((e.at.anchor || '') + '@' + e.at.off);
+			e.name = slot && slot.name ? slot.name : name(e.at.off, e.at.anchor);
+			e.slot = slot && slot.kind ? slot : null;
+		});
 	}
 
 	/**
-	 * Rewrites the accesses to the promotable slots; returns the promoted
-	 * variables (name => bits), empty when nothing changed.
+	 * Size in bytes of an object known only by its address: up to the next
+	 * slot or escaping address with the same anchor, or up to the entry stack pointer.
+	 */
+	objectSize(at) {
+		const above = Array.from(this.slots.values())
+			.filter(s => s.anchor === at.anchor && s.off > at.off)
+			.map(s => s.off)
+			.concat(this.escapes.filter(e => e.at.anchor === at.anchor && e.at.off > at.off).map(e => e.at.off));
+		const end = above.length ? min(above) : at.off < 0n ? 0n : at.off + 1n;
+		return end - at.off;
+	}
+
+	/**
+	 * Rewrites the accesses; returns { promoted: name => bits, named: name => { bits, size } }.
 	 */
 	run() {
-		const promoted = new Map();
+		const result = { promoted: new Map(), named: new Map() };
 		if (!this.sp) {
-			return promoted;
+			return result;
 		}
 		this.propagate();
 		if (!this.collect()) {
-			return promoted;
+			return result;
 		}
-		const slots = this.slots();
+		this.classify();
 		this.accesses.forEach(a => {
-			const slot = slots.get(a.offset);
-			if (!slot) {
+			const slot = this.slots.get((a.at.anchor || '') + '@' + a.at.off);
+			if (!slot || !slot.kind) {
 				return;
 			}
-			promoted.set(slot.name, slot.bits);
+			const bits = Number(slot.size) * 8;
+			if (slot.kind === 'named') {
+				result.named.set(slot.name, { bits, size: null });
+				const address = { op: 'addrof', name: slot.name, bits: this.bits, size: bits };
+				if (a.store) {
+					a.store.key = address;
+				} else {
+					a.load.key = address;
+				}
+				return;
+			}
+			result.promoted.set(slot.name, bits);
 			if (a.store) {
 				const s = a.store;
 				s.kind = 'assign';
 				s.name = slot.name;
 				s.x = s.value;
-				s.bits = slot.bits;
+				s.bits = bits;
 				delete s.key;
 				delete s.value;
 				return;
 			}
-			a.parent[a.k] = { op: 'var', name: slot.name, kind: 'local', bits: slot.bits };
+			a.parent[a.k] = { op: 'var', name: slot.name, kind: 'local', bits };
 		});
-		return promoted;
+		this.escapes.forEach(e => {
+			if (!e.slot) {
+				// only the address is known (i.e. a buffer): an array up to the next object.
+				result.named.set(e.name, { bits: 8, size: this.objectSize(e.at) });
+			} else if (!result.named.has(e.name)) {
+				result.named.set(e.name, { bits: Number(e.slot.size) * 8, size: null });
+			}
+			const address = { op: 'addrof', name: e.name, bits: this.bits, size: e.slot ? Number(e.slot.size) * 8 : 8 };
+			const node = e.parent[e.k];
+			const def = isVar(node) && node.name !== this.sp ? this.ssa.defs.get(key(node.name, node.ver)) : null;
+			if (def && def.kind === 'assign' && def.name === node.name) {
+				// a register holding the address (i.e. a hidden call argument): its assignment shows it.
+				def.x = address;
+			} else if (!def) {
+				e.parent[e.k] = address;
+			}
+		});
+		return result;
 	}
 }
