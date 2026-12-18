@@ -219,7 +219,7 @@ export default class ILPrinter {
 			case 'cast':
 				return this.cast(e);
 			case 'append':
-				return primary(this.macro('APPEND', [this.expr(e.x), this.expr(e.y)]));
+				return this.append(e);
 			case 'ite':
 				return {
 					s: cat(this.wrap(e.cond, P.ternary + 1, false), ' ? ', this.wrap(e.x, P.ternary + 1, false), ' : ', this.wrap(e.y, P.ternary, false)),
@@ -241,6 +241,25 @@ export default class ILPrinter {
 			default:
 				return primary(this.call(e));
 		}
+	}
+
+	/**
+	 * Concatenation of two bitvectors (x is the high part):
+	 * APPEND(x, y) => ((uintN_t)x << width(y)) | y, with N = width(x) + width(y).
+	 */
+	append(e) {
+		const high = this.width(e.x);
+		const low = this.width(e.y);
+		if (!high || !low) {
+			return { s: this.macro('APPEND', [this.expr(e.x), this.expr(e.y)]), p: P.primary };
+		}
+		const bits = high + low;
+		const zext = x => ({ op: 'cast', bits, fill: { op: 'b0' }, x });
+		const shifted = { op: 'shiftl', fill: { op: 'b0' }, x: zext(e.x), y: { op: 'bitv', bits: 32, value: BigInt(low) } };
+		if (e.y.op === 'bitv' && e.y.value === 0n) {
+			return this.node(shifted);
+		}
+		return this.node({ op: 'logor', x: shifted, y: zext(e.y) });
 	}
 
 	// NAME(args...), for what C cannot express directly

@@ -247,6 +247,17 @@ function pure(e) {
 	if (n.op === 'append' && isConst(x) && isConst(y)) {
 		return bitv((x.value << BigInt(y.bits)) | y.value, x.bits + y.bits);
 	}
+	if (n.op === 'append' && x && y && x.op === 'cast' && y.op === 'cast' && x.x && x.x.op === 'shiftr') {
+		// APPEND((k)(v >> k), (k)v) => (2k)v: the high and the low part of the same value;
+		// bits k..2k-1 of v >> k are the ones of v when v has at least 2k bits (or an unknown width).
+		const v = y.x;
+		const k = y.bits;
+		const shift = x.x;
+		const bits = width(v);
+		if (x.bits === k && (!bits || bits >= 2 * k) && equal(shift.x, v) && isConst(shift.y) && shift.y.value === BigInt(k)) {
+			return pure({ op: 'cast', bits: 2 * k, fill: { op: 'b0' }, x: v });
+		}
+	}
 	if (n.op === 'logand' && isConst(y) && x && x.op === 'append' && isConst(x.x) && x.y && x.y.bits !== undefined) {
 		// APPEND(c, low) & k => constant when k does not select bits of low
 		if ((y.value & mask(x.y.bits)) === 0n) {
