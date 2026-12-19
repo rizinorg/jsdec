@@ -1,0 +1,194 @@
+// SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
+// SPDX-License-Identifier: BSD-3-Clause
+
+/*
+ * Architecture specific rules, applied to the RzIL of each instruction before
+ * any other transformation (folding, lowering, SSA). The rules of each
+ * architecture are in arch.<arch>.js; this file only has the generic parts.
+ *
+ * An architecture module exports a factory, which receives the helpers below
+ * and returns:
+ *   variable(node, bits) => a replacement expression for a variable read, or null
+ *   set(e, follow, bits) => a replacement value for a `set` of the instruction, or null;
+ *                           follow(e) returns the value of the variables set before it
+ *                           within the instruction (i.e. the locals)
+ * Everything else is generic and must not be added here.
+ */
+
+import X86 from './arch.x86.js';
+import ARM from './arch.arm.js';
+import ARM64 from './arch.arm64.js';
+import RISCV from './arch.riscv.js';
+
+/* ---- expression helpers ---- */
+
+const node = op => (x, y) => (y === undefined ? { op, x } : { op, x, y });
+const bitv = (value, bits) => ({ op: 'bitv', bits, value });
+
+const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v));
+const equal = (a, b) => a === b || json(a) === json(b);
+
+/**
+ * Matches a template against a tree: '$name' strings in the template are
+ * placeholders (for nodes or fields), bound to the first value they meet and
+ * compared with the bound value after. Fields missing from the template are ignored.
+ * Returns the bindings ({ name: value }) or null.
+ */
+function match(template, tree, bindings = {}) {
+	const unify = (p, t) => {
+		if (typeof p === 'string' && p[0] === '$') {
+			const name = p.slice(1);
+			if (name in bindings) {
+				return equal(bindings[name], t);
+			}
+			bindings[name] = t;
+			return true;
+		}
+		if (!p || typeof p !== 'object') {
+			return p === t;
+		}
+		return !!t && typeof t === 'object' && Object.keys(p).every(k => unify(p[k], t[k]));
+	};
+	return unify(template, tree) ? bindings : null;
+}
+
+const isSimple = e => !!e && (e.op === 'var' || e.op === 'bitv');
+
+/**
+ * Set hook which replaces the flag formulas: a formula is
+ *   { flag, template, kind?, value(bindings, follow) => replacement or null }
+ * where kind ('add' or 'sub') requires the binding r to be x + y or x - y.
+ */
+function flags(formulas) {
+	return (e, follow) => {
+		for (const f of formulas) {
+			if (e.name !== f.flag) {
+				continue;
+			}
+			const o = match(f.template, e.x);
+			if (!o) {
+				continue;
+			}
+			if (f.kind) {
+				const r = follow(o.r);
+				if (!r || r.op !== f.kind || !equal(follow(r.x), follow(o.x)) || !equal(follow(r.y), follow(o.y))) {
+					continue;
+				}
+			}
+			const value = f.value(o, follow);
+			if (value) {
+				return value;
+			}
+		}
+		return null;
+	};
+}
+
+const HELPERS = {
+	bitv,
+	equal,
+	match,
+	isSimple,
+	flags,
+	msb: node('msb'),
+	inv: node('inv'),
+	and: node('and'),
+	or: node('or'),
+	xor: node('xor'),
+	add: node('add'),
+	eq: node('eq'),
+	ult: node('ult'),
+	slt: node('slt'),
+	isZero: node('is_zero'),
+};
+
+/* ---- rules of the architectures (asm.arch, asm.bits) ---- */
+
+function rulesOf(arch, bits) {
+	switch (arch) {
+		case 'x86':
+			return X86(HELPERS);
+		case 'arm':
+			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
+		case 'riscv':
+			return RISCV(HELPERS);
+		default:
+			return {};
+	}
+}
+
+// variables written by an effect (nested ones included).
+function writes(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'set') {
+		out.push(e.name);
+	}
+	Object.keys(e).forEach(k => k !== 'op' && writes(e[k], out));
+	return out;
+}
+
+// rebuilds the expression/effect replacing the variable reads.
+function rewrite(e, fn) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (Array.isArray(e)) {
+		return e.map(x => rewrite(x, fn));
+	}
+	if (e.op === 'var' && e.kind !== 'let') {
+		return fn(e) || e;
+	}
+	const n = {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : rewrite(e[k], fn);
+	});
+	return n;
+}
+
+export default class ArchRules {
+	/**
+	 * @param {string} arch - asm.arch
+	 * @param {number} bits - asm.bits
+	 */
+	constructor(arch, bits) {
+		this.bits = bits;
+		this.rules = rulesOf(arch, bits);
+	}
+
+	/**
+	 * Applies the rules to the RzIL of an instruction; returns a new object.
+	 */
+	apply(il) {
+		if (!il) {
+			return il;
+		}
+		const { variable, set } = this.rules;
+		if (variable) {
+			il = rewrite(il, n => variable(n, this.bits));
+		}
+		if (!set) {
+			return il;
+		}
+		// values of the variables set by the instruction, in order.
+		const env = new Map();
+		const follow = e => {
+			for (let i = 0; e && e.op === 'var' && env.has(e.name) && i < 16; i++) {
+				e = env.get(e.name);
+			}
+			return e;
+		};
+		const list = (il.op === 'seq' ? il.list : [il]).map(e => {
+			if (e.op !== 'set') {
+				// a nested set is not tracked.
+				writes(e).forEach(name => env.delete(name));
+				return e;
+			}
+			const x = set(e, follow, this.bits);
+			env.set(e.name, e.x);
+			return x ? Object.assign({}, e, { x }) : e;
+		});
+		return list.length === 1 ? list[0] : { op: 'seq', list };
+	}
+}

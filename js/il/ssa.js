@@ -1,0 +1,877 @@
+// SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
+// SPDX-License-Identifier: BSD-3-Clause
+
+/*
+ * SSA form of the lowered blocks (see lower.js), used to remove the dead code
+ * and to inline the expressions into their uses.
+ *
+ * - every variable use gets `ver` (0 is the value at the function entry)
+ *   and every definition gets a new version (stmt.vers maps name => version);
+ * - phi nodes are kept separately in block.phis;
+ * - the output is printed without versions and phis, which is correct because
+ *   the inlining never moves a use after a redefinition of what it reads.
+ */
+
+import Fold from './fold.js';
+import { clone, isVar, reads } from './lower.js';
+import StackVariables from './stack.js';
+
+const key = (name, ver) => name + '#' + ver;
+
+// [object, key] pairs holding the expressions read by a statement or terminator.
+function roots(s) {
+	if (!s) {
+		return [];
+	}
+	switch (s.kind) {
+		case 'assign':
+			return [[s, 'x']];
+		case 'store':
+			return [[s, 'key'], [s, 'value']];
+		case 'call':
+			return [[s, 'target']].concat(
+				s.args.map((_, i) => [s.args, i]),
+				(s.hidden || []).map((_, i) => [s.hidden, i]),
+				s.sp ? [[s, 'sp']] : []
+			);
+		case 'effect':
+			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
+		case 'switch':
+			return s.guard ? [[s, 'x'], [s, 'guard']] : [[s, 'x']];
+		case 'cond':
+		case 'goto':
+		case 'return':
+			return [[s, 'x']];
+		default:
+			return [];
+	}
+}
+
+// expressions where the definitions can be inlined (the uses of an effect are not).
+function inlineRoots(s) {
+	if (s.kind === 'effect') {
+		return s.cond ? [[s, 'cond']] : [];
+	} else if (s.kind === 'call') {
+		// the hidden registers are not printed.
+		return roots(s).filter(([o]) => o !== s.hidden);
+	}
+	return roots(s);
+}
+
+// true when the use of name#ver can receive an inlined expression.
+function canReceive(s, name, ver) {
+	const used = list => list.some(x => x.name === name && x.ver === ver);
+	if (s.kind === 'phi') {
+		return false;
+	} else if (s.kind === 'effect') {
+		return !!s.cond && !used(s.uses);
+	} else if (s.kind === 'call') {
+		return !used(s.hidden || []);
+	}
+	return true;
+}
+
+function defsOf(s) {
+	switch (s.kind) {
+		case 'assign':
+		case 'phi':
+			return [s.name];
+		case 'call':
+		case 'effect':
+			return s.defs;
+		default:
+			return [];
+	}
+}
+
+// calls fn on every variable node of the expression.
+function visit(e, fn) {
+	if (!e || typeof e !== 'object') {
+		return;
+	}
+	if (isVar(e)) {
+		fn(e);
+		return;
+	}
+	Object.keys(e).forEach(k => k !== 'op' && visit(e[k], fn));
+}
+
+// replaces the uses of name#ver with a copy of value.
+function substitute(e, name, ver, value) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (isVar(e)) {
+		return e.name === name && e.ver === ver ? clone(value) : e;
+	}
+	const n = Array.isArray(e) ? [] : {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : substitute(e[k], name, ver, value);
+	});
+	return n;
+}
+
+// cheap expressions are inlined in every use (i.e. x, 1, x + 1).
+function isCheap(e) {
+	const leaf = x => x && (isVar(x) || x.op === 'bitv' || x.op === 'b0' || x.op === 'b1');
+	if (leaf(e)) {
+		return true;
+	}
+	if (e.op === 'cast') {
+		return leaf(e.x);
+	}
+	if (['add', 'sub', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr'].includes(e.op)) {
+		return isVar(e.x) && e.y && e.y.op === 'bitv';
+	}
+	if (['eq', 'ule', 'ult', 'sle', 'slt'].includes(e.op)) {
+		// comparisons of variables and constants (i.e. flags)
+		return leaf(e.x) && leaf(e.y);
+	}
+	if (e.op === 'inv') {
+		return isCheap(e.x);
+	}
+	return false;
+}
+
+// loads of an expression: [{ key, bits }]
+function loads(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'load') {
+		out.push({ key: e.key, bits: 8 });
+	} else if (e.op === 'loadw') {
+		out.push({ key: e.key, bits: e.bits });
+	}
+	Object.keys(e).forEach(k => k !== 'op' && loads(e[k], out));
+	return out;
+}
+
+// address as { base, offset }: base is null for constant addresses.
+function decompose(key) {
+	if (key && key.op === 'bitv') {
+		return { base: null, offset: key.value };
+	}
+	if (key && (key.op === 'add' || key.op === 'sub') && key.y && key.y.op === 'bitv') {
+		const value = BigInt.asIntN(key.y.bits, key.y.value);
+		return { base: key.x, offset: key.op === 'add' ? value : -value };
+	}
+	return { base: key, offset: 0n };
+}
+
+// x, &var, x + c, x - c (and their casts): the values which can be a stack address.
+function mayBeAddress(e) {
+	if (e && e.op === 'cast') {
+		e = e.x;
+	}
+	if (e && (e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
+		e = e.x;
+	}
+	return isVar(e) || (!!e && e.op === 'addrof');
+}
+
+// nodes of an expression, used to limit the copies of the local variables.
+function size(e) {
+	if (!e || typeof e !== 'object') {
+		return 0;
+	}
+	return 1 + Object.keys(e).reduce((n, k) => n + (k === 'op' ? 0 : size(e[k])), 0);
+}
+
+// maximum number of nodes added by copying a local variable in its uses.
+const LOCAL_COPY_BUDGET = 24;
+
+// cheap boolean comparisons (i.e. the flags)
+function isComparison(e) {
+	return isCheap(e) && ['eq', 'ule', 'ult', 'sle', 'slt', 'inv'].includes(e.op);
+}
+
+function isSideEffect(s) {
+	return s.kind === 'store' || s.kind === 'call' || s.kind === 'effect';
+}
+
+export default class SSA {
+	/**
+	 * @param {Map} blocks - address => block with stmts, term, jump, fail, cases
+	 * @param {BigInt} entry
+	 * @param {ILPrinter} printer - used for the register widths
+	 */
+	constructor(blocks, entry, printer, context) {
+		this.blocks = blocks;
+		this.entry = entry;
+		this.printer = printer;
+		this.defs = new Map();
+		// stack and frame pointers: their memory is not the one of constant addresses.
+		this.stack = new Set([context.sp, context.bp].filter(x => !!x));
+		this.sp = context.sp;
+		this.stackArgs = !!context.stack_args;
+		this.lr = context.lr;
+		this.ret = context.ret;
+		// size of a stack slot in bytes
+		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
+	}
+
+	/**
+	 * True when the two memory accesses may overlap.
+	 */
+	mayAlias(a, b) {
+		const x = decompose(a.key);
+		const y = decompose(b.key);
+		const overlap = () => {
+			const xs = x.offset;
+			const ys = y.offset;
+			return xs < ys + BigInt(Math.max(b.bits, 8) / 8) && ys < xs + BigInt(Math.max(a.bits, 8) / 8);
+		};
+		if (!x.base && !y.base) {
+			return overlap();
+		}
+		if (x.base && y.base && Fold.equal(x.base, y.base)) {
+			return overlap();
+		}
+		const isStack = base => !!base && ((isVar(base) && this.stack.has(base.name)) || base.op === 'addrof');
+		if ((!x.base && isStack(y.base)) || (!y.base && isStack(x.base))) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * True when the statement may change the memory read by the expression.
+	 */
+	clobbersMemory(s, read) {
+		if (s.kind === 'call' || s.kind === 'effect') {
+			return true;
+		}
+		if (s.kind !== 'store') {
+			return false;
+		}
+		const store = { key: s.key, bits: s.bits || 8 };
+		return read.some(l => this.mayAlias(l, store));
+	}
+
+	run() {
+		this.construct();
+		this.simplify();
+		if (this.stackArguments()) {
+			this.simplify();
+		}
+		// the stack slots which become variables need their own versions.
+		this.locals = new StackVariables(this, roots, this.sp, this.slot * 8, this.stackArgs).run();
+		if (this.locals.promoted.size + this.locals.named.size > 0) {
+			this.construct();
+			this.simplify();
+		}
+		if (this.returns()) {
+			this.construct();
+			this.simplify();
+		}
+		this.used = this.uses();
+	}
+
+	/**
+	 * Jumps to the return address of the function (i.e. restored from the
+	 * stack: var_8 = ra; ... goto *var_8) become returns.
+	 * Returns true when something changed.
+	 */
+	returns() {
+		if (!this.lr) {
+			return false;
+		}
+		const entry = e => isVar(e) && e.name === this.lr && e.ver === 0;
+		const returnAddress = e => {
+			if (e && e.op === 'logand' && e.y && e.y.op === 'bitv') {
+				// the lowest bit selects the instruction set (i.e. arm/thumb)
+				e = e.x;
+			}
+			if (entry(e)) {
+				return true;
+			}
+			const def = isVar(e) ? this.defs.get(key(e.name, e.ver)) : null;
+			return !!def && def.kind === 'assign' && def.name === e.name && entry(def.x);
+		};
+		let changed = false;
+		this.blocks.forEach(b => {
+			if (b.term && b.term.kind === 'goto' && returnAddress(b.term.x)) {
+				b.term = { kind: 'return', x: this.ret ? { op: 'var', name: this.ret, kind: 'global' } : null, op: b.term.op };
+				changed = true;
+			}
+		});
+		return changed;
+	}
+
+	/**
+	 * Builds the SSA form of the statements (again: the versions and the phis are replaced).
+	 */
+	construct() {
+		this.defs = new Map();
+		this.blocks.forEach(b => b.stmts.forEach(s => delete s.vers));
+		this.cfg();
+		this.dominators();
+		this.placePhis();
+		this.rename();
+		this.deadCode();
+	}
+
+	/**
+	 * Stack variables still used after the simplifications: [{ name, bits, size }]
+	 * sorted by name; size is set for the arrays (objects known only by their address).
+	 */
+	stackVariables() {
+		const names = new Set();
+		const found = e => {
+			if (!e || typeof e !== 'object') {
+				return;
+			}
+			if (isVar(e) || e.op === 'addrof') {
+				names.add(e.name);
+			}
+			Object.keys(e).forEach(k => k !== 'op' && found(e[k]));
+		};
+		this.blocks.forEach(b =>
+			b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
+				defsOf(s).forEach(n => names.add(n));
+				roots(s).forEach(([o, k]) => found(o[k]));
+			})
+		);
+		if (!this.locals) {
+			return [];
+		}
+		const promoted = Array.from(this.locals.promoted).map(([name, bits]) => ({ name, bits, size: null }));
+		const named = Array.from(this.locals.named).map(([name, v]) => ({ name, bits: v.bits, size: v.size }));
+		return promoted
+			.concat(named)
+			.filter(v => names.has(v.name))
+			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	}
+
+	simplify() {
+		for (let i = 0; i < 16; i++) {
+			const changed = this.inline();
+			// the inlining can leave unused definitions, which can block the next inlining.
+			this.deadCode();
+			if (!changed) {
+				break;
+			}
+		}
+	}
+
+	/**
+	 * Stack arguments (i.e. cdecl): the stores at sp, sp + slot, ... before a
+	 * call become its arguments. Returns true when something changed.
+	 */
+	stackArguments() {
+		const slot = BigInt(Math.max(this.slot, 1));
+		let changed = false;
+		for (const a of this.rpo) {
+			const stmts = this.blocks.get(a).stmts;
+			for (let c = 0; c < stmts.length; c++) {
+				const call = stmts[c];
+				if (call.kind !== 'call' || !call.sp) {
+					continue;
+				}
+				const sp = decompose(call.sp);
+				// latest store of each slot before the call
+				const found = new Map();
+				for (let k = c - 1; k >= 0; k--) {
+					const s = stmts[k];
+					if (s.kind === 'call' || s.kind === 'effect') {
+						break;
+					}
+					if (s.kind !== 'store') {
+						continue;
+					}
+					const d = decompose(s.key);
+					const delta = d.offset - sp.offset;
+					const sameBase = (!d.base && !sp.base) || (d.base && sp.base && Fold.equal(d.base, sp.base));
+					if (!sameBase || delta < 0n || delta % slot !== 0n) {
+						continue;
+					}
+					const index = Number(delta / slot);
+					if (index < 16 && !found.has(index)) {
+						found.set(index, k);
+					}
+				}
+				let count = call.stack.count;
+				if (count < 0) {
+					count = 0;
+					while (found.has(count)) {
+						count++;
+					}
+					count = Math.max(count, call.stack.min);
+				}
+				const args = [];
+				const removed = [];
+				for (let index = 0; index < count; index++) {
+					const k = found.get(index);
+					if (k === undefined || !this.safe(stmts, k, c, stmts[k].value)) {
+						break;
+					}
+					args.push(stmts[k].value);
+					removed.push(stmts[k]);
+				}
+				call.args = args;
+				call.sp = null;
+				removed.forEach(s => stmts.splice(stmts.indexOf(s), 1));
+				c -= removed.length;
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	/**
+	 * Returns true when the result of the call is used.
+	 */
+	callResult(stmt) {
+		return !!stmt.ret && !!stmt.vers && this.used.has(key(stmt.ret, stmt.vers[stmt.ret]));
+	}
+
+	/**
+	 * Returns true when the expression reads a variable only defined at the function entry.
+	 */
+	isEntryValue(e) {
+		return isVar(e) && e.ver === 0;
+	}
+
+	/* ---- control flow graph ---- */
+
+	cfg() {
+		const succs = b => {
+			const out = [];
+			[b.jump, b.fail].concat(b.cases.map(c => c.jump)).forEach(x => {
+				if (x !== undefined && this.blocks.has(x) && !out.includes(x)) {
+					out.push(x);
+				}
+			});
+			return out;
+		};
+		this.succs = new Map();
+		this.preds = new Map();
+		this.blocks.forEach((b, a) => {
+			this.succs.set(a, succs(b));
+			this.preds.set(a, []);
+		});
+		// reverse post order of the blocks reachable from the entry.
+		const order = [];
+		const seen = new Set([this.entry]);
+		const stack = [[this.entry, 0]];
+		while (stack.length) {
+			const top = stack[stack.length - 1];
+			const next = this.succs.get(top[0])[top[1]++];
+			if (next === undefined) {
+				order.push(top[0]);
+				stack.pop();
+			} else if (!seen.has(next)) {
+				seen.add(next);
+				stack.push([next, 0]);
+			}
+		}
+		this.rpo = order.reverse();
+		this.reachable = seen;
+		this.rpo.forEach(a => this.succs.get(a).forEach(s => this.preds.get(s).push(a)));
+	}
+
+	// Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
+	dominators() {
+		const index = new Map(this.rpo.map((a, i) => [a, i]));
+		const idom = new Map([[this.entry, this.entry]]);
+		const intersect = (a, b) => {
+			while (a !== b) {
+				while (index.get(a) > index.get(b)) {
+					a = idom.get(a);
+				}
+				while (index.get(b) > index.get(a)) {
+					b = idom.get(b);
+				}
+			}
+			return a;
+		};
+		for (let changed = true; changed;) {
+			changed = false;
+			for (const a of this.rpo) {
+				if (a === this.entry) {
+					continue;
+				}
+				let dom = null;
+				for (const p of this.preds.get(a)) {
+					if (idom.has(p)) {
+						dom = dom === null ? p : intersect(p, dom);
+					}
+				}
+				if (dom !== null && idom.get(a) !== dom) {
+					idom.set(a, dom);
+					changed = true;
+				}
+			}
+		}
+		this.idom = idom;
+		this.children = new Map(this.rpo.map(a => [a, []]));
+		this.rpo.forEach(a => a !== this.entry && this.children.get(idom.get(a)).push(a));
+		this.frontier = new Map(this.rpo.map(a => [a, new Set()]));
+		for (const a of this.rpo) {
+			const preds = this.preds.get(a);
+			if (preds.length < 2) {
+				continue;
+			}
+			for (const p of preds) {
+				for (let r = p; r !== idom.get(a); r = idom.get(r)) {
+					this.frontier.get(r).add(a);
+				}
+			}
+		}
+	}
+
+	/* ---- construction ---- */
+
+	placePhis() {
+		const sites = new Map();
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.phis = [];
+			block.stmts.forEach(s => defsOf(s).forEach(name => {
+				if (!sites.has(name)) {
+					sites.set(name, new Set());
+				}
+				sites.get(name).add(a);
+			}));
+		}
+		// the local variables of the instructions never live across the blocks: no phis.
+		const locals = new Set();
+		const globals = new Set();
+		this.rpo.forEach(a => this.blocks.get(a).stmts.forEach(s => defsOf(s).forEach(name => (s.kind === 'assign' && s.local ? locals : globals).add(name))));
+		sites.forEach((defined, name) => {
+			if (locals.has(name) && !globals.has(name)) {
+				return;
+			}
+			const work = Array.from(defined);
+			const placed = new Set();
+			while (work.length) {
+				const x = work.pop();
+				for (const y of this.frontier.get(x)) {
+					if (placed.has(y)) {
+						continue;
+					}
+					placed.add(y);
+					this.blocks.get(y).phis.push({ kind: 'phi', name, args: new Map(), vers: {} });
+					if (!defined.has(y)) {
+						work.push(y);
+					}
+				}
+			}
+		});
+	}
+
+	rename() {
+		const stacks = new Map();
+		const counter = new Map();
+		const top = name => {
+			const stack = stacks.get(name);
+			return stack && stack.length ? stack[stack.length - 1] : 0;
+		};
+		const define = (stmt, name, pushed) => {
+			const ver = (counter.get(name) || 0) + 1;
+			counter.set(name, ver);
+			if (!stacks.has(name)) {
+				stacks.set(name, []);
+			}
+			stacks.get(name).push(ver);
+			pushed.push(name);
+			stmt.vers = stmt.vers || {};
+			stmt.vers[name] = ver;
+			this.defs.set(key(name, ver), stmt);
+		};
+		const use = node => {
+			node.ver = top(node.name);
+			const def = this.defs.get(key(node.name, node.ver));
+			if (def && def.kind === 'assign' && def.bits) {
+				node.bits = def.bits;
+			}
+		};
+		const renameUses = s => roots(s).forEach(([o, k]) => visit(o[k], use));
+
+		// iterative walk of the dominator tree
+		const work = [{ block: this.entry, enter: true }];
+		while (work.length) {
+			const item = work.pop();
+			if (!item.enter) {
+				item.pushed.forEach(name => stacks.get(name).pop());
+				continue;
+			}
+			const block = this.blocks.get(item.block);
+			const pushed = [];
+			block.phis.forEach(phi => define(phi, phi.name, pushed));
+			block.stmts.forEach(s => {
+				renameUses(s);
+				defsOf(s).forEach(name => define(s, name, pushed));
+			});
+			renameUses(block.term);
+			for (const succ of this.succs.get(item.block)) {
+				this.blocks.get(succ).phis.forEach(phi => {
+					phi.args.set(item.block, { op: 'var', name: phi.name, kind: 'global', ver: top(phi.name) });
+				});
+			}
+			work.push({ enter: false, pushed });
+			this.children.get(item.block).slice().reverse().forEach(c => work.push({ block: c, enter: true }));
+		}
+	}
+
+	/* ---- analysis ---- */
+
+	// returns name#ver => [{ stmt, block }]
+	uses() {
+		const uses = new Map();
+		const add = (node, stmt, block) => {
+			const k = key(node.name, node.ver);
+			if (!uses.has(k)) {
+				uses.set(k, []);
+			}
+			uses.get(k).push({ stmt, block });
+		};
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.phis.forEach(phi => phi.args.forEach(node => add(node, phi, a)));
+			block.stmts.concat(block.term ? [block.term] : []).forEach(s => {
+				roots(s).forEach(([o, k]) => visit(o[k], node => add(node, s, a)));
+			});
+		}
+		return uses;
+	}
+
+	/**
+	 * Mark & sweep: the side effects and the terminators are alive, as
+	 * everything they (transitively) use.
+	 */
+	deadCode() {
+		const alive = new Set();
+		const work = [];
+		const mark = s => {
+			if (!alive.has(s)) {
+				alive.add(s);
+				work.push(s);
+			}
+		};
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.stmts.forEach(s => isSideEffect(s) && mark(s));
+			if (block.term) {
+				mark(block.term);
+			}
+		}
+		while (work.length) {
+			const s = work.pop();
+			const used = node => {
+				const def = this.defs.get(key(node.name, node.ver));
+				if (def) {
+					mark(def);
+				}
+			};
+			if (s.kind === 'phi') {
+				s.args.forEach(used);
+			} else if (s.kind === 'call') {
+				inlineRoots(s).forEach(([o, k]) => visit(o[k], used));
+				// the hidden registers matter only when they can hold a stack address.
+				(s.hidden || []).forEach(node => {
+					const def = this.defs.get(key(node.name, node.ver));
+					if (def && (def.kind !== 'assign' || mayBeAddress(def.x))) {
+						mark(def);
+					}
+				});
+			} else {
+				roots(s).forEach(([o, k]) => visit(o[k], used));
+			}
+		}
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.phis = block.phis.filter(p => alive.has(p));
+			block.stmts = block.stmts.filter(s => alive.has(s));
+		}
+	}
+
+	/**
+	 * Inlines the assignments into their uses within the same block; returns true when something changed.
+	 */
+	inline() {
+		const uses = this.uses();
+		let changed = false;
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			const stmts = block.stmts;
+			for (let i = 0; i < stmts.length; i++) {
+				const s = stmts[i];
+				if (s.kind !== 'assign') {
+					continue;
+				}
+				const ver = s.vers[s.name];
+				// a hidden register of a call is a use only when it can hold a stack address.
+				const hidden = u => u.stmt.kind === 'call' && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
+				const list = (uses.get(key(s.name, ver)) || []).filter(u => mayBeAddress(s.x) || !hidden(u));
+				if (this.propagateConstant(s, ver, list)) {
+					changed = true;
+					if (!(uses.get(key(s.name, ver)) || []).some(u => !u.done)) {
+						stmts.splice(i, 1);
+						i--;
+					}
+					continue;
+				}
+				// a local variable of an instruction is copied in all its uses when they are few and small.
+				const copies = s.local && size(s.x) * (list.length - 1) <= LOCAL_COPY_BUDGET;
+				if (!isCheap(s.x) && list.length > 1 && !copies) {
+					continue;
+				}
+				const position = u => {
+					const target = this.blocks.get(u.block);
+					return u.stmt === target.term ? target.stmts.length : target.stmts.indexOf(u.stmt);
+				};
+				const inlinable = list.filter(u => {
+					if (!canReceive(u.stmt, s.name, ver)) {
+						return false;
+					}
+					const j = position(u);
+					if (u.block !== a) {
+						return j >= 0 && this.safeAcross(a, i, u.block, j, s.x);
+					}
+					return j > i && this.safe(stmts, i, j, s.x);
+				});
+				const all = list.length > 0 && inlinable.length === list.length;
+				// an assignment used more than once is inlined only when it disappears,
+				// except comparisons (flags), which are always inlined into the conditions.
+				if (!all && list.length > 1 && (copies || !isComparison(s.x))) {
+					continue;
+				}
+				if (!all && list.length > 1) {
+					inlinable.splice(0, inlinable.length, ...inlinable.filter(u => ['cond', 'switch', 'effect'].includes(u.stmt.kind)));
+				}
+				// when the assignment stays, its value cannot be read after it (x = x + 1).
+				if (!all && reads(s.x).has(s.name)) {
+					continue;
+				}
+				inlinable.forEach(u => {
+					inlineRoots(u.stmt).forEach(([o, k]) => {
+						o[k] = Fold.pure(substitute(o[k], s.name, ver, s.x));
+					});
+					changed = true;
+				});
+				if (all) {
+					stmts.splice(i, 1);
+					i--;
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+
+	/**
+	 * Constants are copied in every use (in any block); the uses which got
+	 * the constant are marked as done. Returns true when something changed.
+	 */
+	propagateConstant(s, ver, list) {
+		const e = s.x;
+		if (!e || !(e.op === 'bitv' || e.op === 'b0' || e.op === 'b1')) {
+			return false;
+		}
+		let changed = false;
+		list.forEach(u => {
+			if (u.done || !canReceive(u.stmt, s.name, ver)) {
+				return;
+			}
+			inlineRoots(u.stmt).forEach(([o, k]) => {
+				o[k] = Fold.pure(substitute(o[k], s.name, ver, e));
+			});
+			u.done = true;
+			changed = true;
+		});
+		return changed && list.length > 0;
+	}
+
+	/**
+	 * Blocks on the paths from the block `from` to the block `to` (both excluded);
+	 * null when there is none, when `to` reaches itself without passing through
+	 * `from` (a loop) or when the region is too big.
+	 */
+	between(from, to) {
+		const LIMIT = 256;
+		const walk = (start, next, stop) => {
+			const seen = new Set();
+			const work = next(start).slice();
+			while (work.length) {
+				const b = work.pop();
+				if (b === stop || seen.has(b)) {
+					continue;
+				}
+				seen.add(b);
+				if (seen.size > LIMIT) {
+					return null;
+				}
+				work.push(...next(b));
+			}
+			return seen;
+		};
+		const succs = b => this.succs.get(b) || [];
+		const preds = b => this.preds.get(b) || [];
+		const forward = walk(from, succs, to);
+		// a path going back through `from` executes the definition again, which is fine;
+		// a cycle from `to` to itself (not through `from`) would need the value to survive.
+		const cycle = walk(to, succs, from);
+		if (!forward || !cycle || cycle.has(to)) {
+			return null;
+		}
+		const reaches = succs(from).includes(to) || Array.from(forward).some(b => succs(b).includes(to));
+		if (!reaches) {
+			return null;
+		}
+		const backward = walk(to, preds, from);
+		if (!backward) {
+			return null;
+		}
+		return Array.from(forward).filter(b => backward.has(b));
+	}
+
+	/**
+	 * True when the expression computed at i of the block `from` can be moved
+	 * at j of the block `to`: no path between them changes what it reads.
+	 */
+	safeAcross(from, i, to, j, e) {
+		if (!this.reachable.has(to)) {
+			return false;
+		}
+		const region = this.between(from, to);
+		if (!region) {
+			return false;
+		}
+		const read = reads(e);
+		const memory = loads(e);
+		const clobbers = s => defsOf(s).some(name => read.has(name)) || (memory.length > 0 && this.clobbersMemory(s, memory));
+		const source = this.blocks.get(from).stmts;
+		const target = this.blocks.get(to);
+		if (source.slice(i + 1).some(clobbers) || target.stmts.slice(0, j).some(clobbers)) {
+			return false;
+		}
+		if ((target.phis || []).some(p => read.has(p.name))) {
+			return false;
+		}
+		return region.every(b => {
+			const block = this.blocks.get(b);
+			return !(block.phis || []).some(p => read.has(p.name)) && !block.stmts.some(clobbers);
+		});
+	}
+
+	/**
+	 * True when the expression computed at i can be moved to j: nothing in
+	 * between changes what it reads (variables or memory).
+	 */
+	safe(stmts, i, j, e) {
+		const read = reads(e);
+		const memory = loads(e);
+		for (let k = i + 1; k < j; k++) {
+			const s = stmts[k];
+			if (defsOf(s).some(name => read.has(name))) {
+				return false;
+			}
+			if (memory.length && this.clobbersMemory(s, memory)) {
+				return false;
+			}
+		}
+		return true;
+	}
+}

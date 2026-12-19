@@ -7,6 +7,7 @@ import libdec from './libdec/libdec.js';
 import rzutil from './libdec/rzutil.js';
 import Warning from './libdec/warning.js';
 import Printer from './libdec/printer.js';
+import ilmain from './il/main.js';
 
 /**
  * Shared data accessible from everywhere.
@@ -40,6 +41,11 @@ function decompile_offset(architecture, fcnname) {
 }
 
 function main() {
+	// experimental RzIL decompiler (jsdec.il); cutter does not support it.
+	if (rizin.il_supported && rizin.config_bool('jsdec.il')) {
+		ilmain(process.args || []);
+		return;
+	}
 	var lines = null;
 	var errors = [];
 	var log = [];
