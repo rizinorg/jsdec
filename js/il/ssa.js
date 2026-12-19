@@ -606,6 +606,8 @@ export default class SSA {
 			const def = this.defs.get(key(node.name, node.ver));
 			if (def && def.kind === 'assign' && def.bits) {
 				node.bits = def.bits;
+			} else if (!node.bits && this.printer.regs.has(node.name)) {
+				node.bits = this.printer.regs.get(node.name);
 			}
 		};
 		const renameUses = s => roots(s).forEach(([o, k]) => visit(o[k], use));

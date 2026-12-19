@@ -48,6 +48,8 @@ function deepWidth(e) {
 		return undefined;
 	} else if (e.op === 'ite') {
 		return deepWidth(e.x) || deepWidth(e.y);
+	} else if (BOOLEAN_OPS.has(e.op)) {
+		return 1;
 	}
 	return SAME_WIDTH.includes(e.op) ? deepWidth(e.x) : width(e);
 }
@@ -398,6 +400,13 @@ function pure(e) {
 		// the constants are on the right
 		[n.x, n.y] = [n.y, n.x];
 	}
+	if ((n.op === 'shiftl' || n.op === 'shiftr') && n.y && n.y.op === 'cast') {
+		// the type of the shift amount does not matter, when the cast does not change it.
+		const amount = possibleBits(n.y.x);
+		if (amount !== null && amount <= mask(n.y.bits) && (!n.y.fill || n.y.fill.op === 'b0')) {
+			n.y = n.y.x;
+		}
+	}
 	const { x, y } = n;
 	const distributed = distribute(n);
 	if (distributed) {
@@ -472,6 +481,10 @@ function pure(e) {
 	if (['eq', 'ule', 'ult'].includes(n.op) && isConst(y) && isZeroExtension(x) && PROMOTABLE.includes(x.x.op) && y.value <= mask(deepWidth(x.x))) {
 		// (uint32_t)x == 1 => x == 1
 		return pure(Object.assign({}, n, { x: x.x, y: bitv(y.value, deepWidth(x.x)) }));
+	}
+	if (n.op === 'ult' && x && x.op === 'add' && isConst(x.y) && x.y.value !== 0n && (equal(x.x, y) || (isConst(y) && y.value === x.y.value))) {
+		// x + c < x, x + c < c (carry) => x >= -c
+		return pure({ op: 'ule', x: bitv(-x.y.value, x.y.bits), y: x.x });
 	}
 	if (n.op === 'is_zero' && isZeroExtension(x) && PROMOTABLE.includes(x.x.op)) {
 		return pure({ op: 'is_zero', x: x.x });
@@ -562,6 +575,10 @@ function pure(e) {
 				if (signs && y.fill && y.fill.op === 'b0') {
 					return { op: 'cast', bits: x.bits, fill: { op: 'msb', x: x.x }, x: x.x };
 				}
+			}
+			if (x && y && x.op === 'logor' && y.op === 'logor' && isConst(x.y) && equal(x.x, y.x) && isValueTree(y.y)) {
+				// c ? v | 1 : v | 2 => v | (c ? 1 : 2)
+				return pure({ op: 'logor', x: x.x, y: pure({ op: 'ite', cond: n.cond, x: x.y, y: y.y }) });
 			}
 			if (isBool(n.cond)) {
 				return n.cond.op === 'b1' ? x : y;

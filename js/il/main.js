@@ -19,6 +19,7 @@ import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars } from '.
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateLoops from './loops.js';
+import Widths from './widths.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
@@ -73,9 +74,9 @@ function resolveJump(il) {
 const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, negated: false, pure: false, switchGuard: null };
 
 class Block {
-	constructor(block, addresses, rules) {
+	constructor(block, addresses, rules, widths) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(evaluateLoops(rules.apply(op.il)))) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(widths.apply(evaluateLoops(rules.apply(op.il))))) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;
@@ -322,10 +323,11 @@ class Decompiler {
 	constructor(context, graph) {
 		this.graph = graph;
 		this.context = context;
+		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
 		const addresses = new Set(graph.blocks.map(b => b.address));
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
-		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules)]));
+		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
 		this.blocks.forEach(b => this.skipDelaySlotBlock(b));
 		this.splitExits();
 		// structurer node of the condition of a conditional block with statements
