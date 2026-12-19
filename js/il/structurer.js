@@ -310,7 +310,8 @@ function buildAst(flowGraph, entry) {
     }
 
     // For every assignment of the cluster's conditions, which exit is reached?
-    function evalCluster(nodes) {
+    // isLoop: jumping back to the first node is an exit too.
+    function evalCluster(nodes, isLoop = false) {
         const idx = new Map(nodes.map((n, i) => [n, i]));
         const byExit = new Map();
         for (let mask = 0; mask < (1 << nodes.length); mask++) {
@@ -319,6 +320,7 @@ function buildAst(flowGraph, entry) {
                 if (steps++ > nodes.length) {return null;} // cycle inside the cluster
                 const i = info.get(x);
                 x = (mask >> idx.get(x)) & 1 ? i.t : i.f;
+                if (isLoop && x === nodes[0]) {break;}
             }
             if (!byExit.has(x)) {byExit.set(x, []);}
             byExit.get(x).push(mask);
@@ -369,20 +371,37 @@ function buildAst(flowGraph, entry) {
                 {return { type: 'while', entry: header, cond: s.cond, body: s.then };}
         }
         // ...; if(c) continue; else break;  ->  do { ... } while(c)
-        const last = body[body.length - 1];
-        if (last && last.type === 'if' && last.then.length === 1 && last.else.length === 1) {
-            const [a, b] = [last.then[0].type, last.else[0].type];
-            const head = body.slice(0, -1);
+        // (or with the last jump after the if)
+        const end = body[body.length - 1];
+        const trailing = end && (end.type === 'break' || end.type === 'continue') ? end : null;
+        const last = body[body.length - (trailing ? 2 : 1)];
+        const other = last && last.type === 'if' ? (trailing && !last.else.length ? [trailing] : trailing ? [] : last.else) : [];
+        if (last && last.type === 'if' && last.then.length === 1 && other.length === 1) {
+            const [a, b] = [last.then[0].type, other[0].type];
+            const head = body.slice(0, trailing ? -2 : -1);
             if (!containsContinue(head, header, false)) {
-                if (a === 'continue' && b === 'break') {return { type: 'doWhile', entry: header, cond: last.cond, body: head };}
-                if (a === 'break' && b === 'continue') {return { type: 'doWhile', entry: header, cond: mkNot(last.cond), body: head };}
+                if (a === 'continue' && b === 'break') {return { type: 'doWhile', entry: header, test: last.entry, cond: last.cond, body: head };}
+                if (a === 'break' && b === 'continue') {return { type: 'doWhile', entry: header, test: last.entry, cond: mkNot(last.cond), body: head };}
             }
         }
         return { type: 'loop', entry: header, body };
     }
 
+    // loop made only of conditions, with a single exit: while (cond);
+    function waitLoop(L) {
+        const H = L.header;
+        if (!info.get(H).cond || L.exits.size !== 1) {return null;}
+        const snap = clusterSnapshots(H, L).find(s => s.nodes.length === L.body.size);
+        const byExit = snap && snap.exits.length === 1 ? evalCluster(snap.nodes, true) : null;
+        if (!byExit) {return null;}
+        snap.nodes.forEach(n => emitted.add(n));
+        return { stmt: { type: 'while', entry: H, cond: exprFor({ nodes: snap.nodes, byExit }, H), body: [] }, follow: snap.exits[0] };
+    }
+
     function structureLoop(L, loopStack) {
         const H = L.header;
+        const wait = waitLoop(L);
+        if (wait) {return wait;}
 
         // pre-test loop: header cluster has one exit inside the loop (body) and one outside (follow)
         const accept = s => s.exits.filter(e => L.body.has(e)).length === 1;
@@ -588,10 +607,25 @@ function printAst(stmts, hooks = DEFAULT_HOOKS, ind = '') {
                 }
                 break;
             }
-            case 'while':
-                lines.push(cat(ind, kw('while'), ' (', expr(s.cond), ') {'), ...printAst(s.body, hooks, inner), cat(ind, '}')); break;
-            case 'doWhile':
-                lines.push(cat(ind, kw('do'), ' {'), ...printAst(s.body, hooks, inner), cat(ind, '} ', kw('while'), ' (', expr(s.cond), ');')); break;
+            case 'while': {
+                const body = printAst(s.body, hooks, inner);
+                if (!body.length) {
+                    lines.push(cat(ind, kw('while'), ' (', expr(s.cond), ');'));
+                    break;
+                }
+                lines.push(cat(ind, kw('while'), ' (', expr(s.cond), ') {'), ...body, cat(ind, '}'));
+                break;
+            }
+            case 'doWhile': {
+                lines.push(cat(ind, kw('do'), ' {'), ...printAst(s.body, hooks, inner));
+                // the condition can be the target of a goto
+                const label = hooks.stmtLabel ? hooks.stmtLabel(s.test, inner) : null;
+                if (label) {
+                    lines.push(cat(label, ' ;'));
+                }
+                lines.push(cat(ind, '} ', kw('while'), ' (', expr(s.cond), ');'));
+                break;
+            }
             case 'loop':
                 lines.push(cat(ind, kw('while'), ' (', kw('true'), ') {'), ...printAst(s.body, hooks, inner), cat(ind, '}')); break;
         }
