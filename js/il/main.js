@@ -15,9 +15,10 @@
 import Structurer from './structurer.js';
 import ILPrinter, { INDENT, hex, uint } from './printer.js';
 import Fold from './fold.js';
-import Lowering, { flatten, reads, writes, hasJump } from './lower.js';
+import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
+import evaluateLoops from './loops.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
@@ -29,19 +30,52 @@ function jumpsTo(effect, address) {
 	return !!last && last.op === 'jmp' && last.dst.op === 'bitv' && last.dst.value === address;
 }
 
+// name of the function which starts at the address.
 function functionName(address) {
 	try {
 		const fcn = rizin.function_at(address);
-		return fcn ? fcn.name : null;
+		return fcn && fcn.offset === address ? fcn.name : null;
 	} catch (e) {
 		return null;
 	}
 }
 
+const isNop = e => e.op === 'nop' || e.op === 'empty';
+
+/**
+ * Resolves the destination of the final jump of an instruction when it is a
+ * local variable: set NIA (x); jmp (var NIA) => jmp (x). Returns a new object.
+ */
+function resolveJump(il) {
+	const list = flatten(il);
+	const jmp = list[list.length - 1];
+	if (!jmp || jmp.op !== 'jmp' || !isVar(jmp.dst)) {
+		return il;
+	}
+	const index = list.findLastIndex(e => e.op === 'set' && e.local && e.name === jmp.dst.name);
+	const rest = index < 0 ? [] : list.slice(index + 1, -1);
+	if (index < 0 || !rest.every(isNop)) {
+		return il;
+	}
+	// the other constants of the instruction (i.e. its address)
+	const constants = new Map();
+	list.slice(0, index).forEach(e => {
+		writes(e).forEach(name => constants.delete(name));
+		if (e.op === 'set' && e.x.op === 'bitv') {
+			constants.set(e.name, e.x);
+		}
+	});
+	const dst = Fold.pure(replaceVars(list[index].x, constants));
+	return { op: 'seq', list: list.slice(0, index).concat([Object.assign({}, jmp, { dst })]) };
+}
+
+// control flow of a block without successors
+const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, negated: false, pure: false, switchGuard: null };
+
 class Block {
 	constructor(block, addresses, rules) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? Fold.effect(rules.apply(op.il)) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(evaluateLoops(rules.apply(op.il)))) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;
@@ -189,6 +223,80 @@ class Block {
 	}
 
 	/**
+	 * Finds the conditional exit of an instruction, where next is the address
+	 * reached when the exit is not taken:
+	 * - jmp (ite (cond, exit, next))
+	 * - branch (cond, { ...; jmp exit }, nop)
+	 * Returns { cond, negated, exit, rest } (exit: effects, rest: effects before the branch) or null.
+	 */
+	static conditionalExit(op, next) {
+		if (!op || !op.il || op.call || op.delay || next === undefined) {
+			return null;
+		}
+		const rest = flatten(op.il);
+		const end = rest.pop();
+		const jmp = dst => ({ op: 'jmp', dst });
+		let sides = null;
+		let cond = null;
+		if (end && end.op === 'jmp' && end.dst.op === 'ite') {
+			cond = end.dst.cond;
+			sides = [[jmp(end.dst.x)], [jmp(end.dst.y)]];
+		} else if (end && end.op === 'branch') {
+			cond = end.cond;
+			sides = [end.t, end.f].map(e => flatten(e).filter(x => !isNop(x)));
+		} else {
+			return null;
+		}
+		const isNext = side => (side.length === 0 ? next === op.offset + BigInt(op.size) : side.length === 1 && jumpsTo(side[0], next));
+		const isExit = side => side.length > 0 && side[side.length - 1].op === 'jmp' && !side.slice(0, -1).some(hasJump);
+		const index = sides.findIndex((side, i) => isExit(side) && !isNext(side) && isNext(sides[1 - i]));
+		return index < 0 ? null : { cond, negated: index === 1, exit: sides[index], rest };
+	}
+
+	/**
+	 * Conditional returns do not always end a block: the instructions after the
+	 * first one are moved to a new block, which is returned (or null).
+	 */
+	splitMiddle() {
+		const ops = this.ops;
+		const index = ops.findIndex((op, i) => {
+			const found = i + 1 < ops.length ? Block.conditionalExit(op, ops[i + 1].offset) : null;
+			return !!found && found.exit[found.exit.length - 1].dst.op !== 'bitv';
+		});
+		if (index < 0) {
+			return null;
+		}
+		const address = ops[index + 1].offset;
+		const rest = Object.assign(Object.create(Block.prototype), this, { address, ops: ops.slice(index + 1) });
+		Object.assign(this, EMPTY_BLOCK, { cases: [], slots: [], ops: ops.slice(0, index + 1), jump: address });
+		return rest;
+	}
+
+	/**
+	 * A conditional return (or tail call) at the end of the block has only the
+	 * edge of the next instruction: the exit becomes a block (with the given
+	 * address), which is returned (or null).
+	 */
+	splitExit(address) {
+		const last = this.ops[this.ops.length - 1];
+		if (this.tail || this.conditional || this.cases.length || this.slots.length) {
+			return null;
+		}
+		const found = Block.conditionalExit(last, this.jump);
+		if (!found) {
+			return null;
+		}
+		const ops = [Object.assign({}, last, { il: { op: 'seq', list: found.exit } })];
+		const exit = Object.assign(Object.create(Block.prototype), EMPTY_BLOCK, { address, ops, cases: [], slots: [] });
+		this.cond = found.cond;
+		this.negated = found.negated;
+		this.tail = found.rest;
+		this.fail = this.jump;
+		this.jump = address;
+		return exit;
+	}
+
+	/**
 	 * When the delay slots change a variable read by the condition, the
 	 * condition is saved before the delay slots.
 	 */
@@ -219,9 +327,11 @@ class Decompiler {
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules)]));
 		this.blocks.forEach(b => this.skipDelaySlotBlock(b));
+		this.splitExits();
 		// structurer node of the condition of a conditional block with statements
 		this.condNodes = new Map();
 		this.labels = new Set();
+		this.printed = new Set();
 		this.asm = rizin.config_bool('jsdec.asm');
 		const lowering = new Lowering(this.printer, context);
 		this.blocks.forEach(b => lowering.block(b));
@@ -262,8 +372,63 @@ class Decompiler {
 		}
 	}
 
-	label(address) {
-		return tok(K.label, 'label_' + address.toString(16));
+	// conditional returns and tail calls get their own block.
+	splitExits() {
+		const blocks = Array.from(this.blocks.values());
+		for (let i = 0; i < blocks.length; i++) {
+			const rest = blocks[i].splitMiddle();
+			if (rest && !this.blocks.has(rest.address)) {
+				this.blocks.set(rest.address, rest);
+				blocks.push(rest);
+			}
+		}
+		blocks.forEach(b => {
+			// any address which is not used by a block (within the last instruction).
+			let address = b.ops.length ? b.ops[b.ops.length - 1].offset + 1n : 0n;
+			while (this.blocks.has(address)) {
+				address++;
+			}
+			const exit = b.splitExit(address);
+			if (exit) {
+				this.blocks.set(address, exit);
+			}
+		});
+	}
+
+	// name of the label of a structurer node (the condition of a block with statements has its own).
+	label(node) {
+		const name = 'label_' + this.blockOf(node).toString(16);
+		return tok(K.label, this.condNodes.has(node) ? name + '_cond' : name);
+	}
+
+	// line with the label of a node, only when it is used and not yet printed, or null.
+	labelLine(node, ind) {
+		if (!this.labels.has(node) || this.printed.has(node)) {
+			return null;
+		}
+		this.printed.add(node);
+		return cat(ind.slice(INDENT.length), this.label(node), ':');
+	}
+
+	// labels used by the statements (the ones of the structurer are found by collect).
+	collectLabels() {
+		const jumps = e => {
+			if (!e || typeof e !== 'object') {
+				return;
+			}
+			if (e.op === 'jmp' && e.dst.op === 'bitv' && this.blocks.has(e.dst.value)) {
+				this.labels.add(e.dst.value);
+			}
+			Object.keys(e).forEach(k => k !== 'op' && jumps(e[k]));
+		};
+		this.blocks.forEach(b => {
+			b.stmts.forEach(s => s.kind === 'effect' && jumps(s.il));
+			if (b.term && (b.term.kind === 'goto' || b.term.kind === 'tail')) {
+				jumps({ op: 'jmp', dst: b.term.x || b.term.target });
+			} else if (b.term && b.term.kind === 'switch') {
+				b.cases.forEach(c => this.labels.add(c.jump));
+			}
+		});
 	}
 
 	// address of the block of a structurer node (a block, or the condition of one).
@@ -317,12 +482,11 @@ class Decompiler {
 	jump(dst) {
 		if (dst.op === 'bitv') {
 			if (this.blocks.has(dst.value)) {
-				this.labels.add(dst.value);
 				return cat(kw('goto'), ' ', this.label(dst.value), ';');
 			}
 			return cat(kw('goto'), ' ', tok(K.number, hex(dst.value)), ';');
 		}
-		return cat(kw('goto'), ' *', this.printer.expr(dst), ';');
+		return cat(kw('goto'), ' *', this.printer.wrap(dst, 14, false), ';');
 	}
 
 	stmt(s, ind) {
@@ -366,16 +530,23 @@ class Decompiler {
 				}
 				return [cat(ind, kw('return'), ' ', printer.expr(t.x), ';')];
 			case 'tail':
+				if (t.target.op === 'bitv' && !functionName(t.target.value)) {
+					// not the start of a function (i.e. shared or cold code)
+					return [cat(ind, this.jump(t.target))];
+				}
 				return [cat(ind, kw('return'), ' ', this.callName(t.target), ' (); ', comment('// tail call'))];
 			case 'goto':
-				return [cat(ind, kw('goto'), ' *', printer.expr(t.x), ';')];
+				if (t.x.op === 'bitv') {
+					// the destination was found by the simplifications.
+					return this.blocks.has(t.x.value) ? [cat(ind, this.jump(t.x))] : this.terminator({ kind: 'tail', target: t.x }, ind);
+				}
+				return [cat(ind, kw('goto'), ' *', printer.wrap(t.x, 14, false), ';')];
 			case 'switch': {
 				// a guarded switch falls through to the default case (the next block).
 				const inner = t.guard ? ind + INDENT : ind;
 				const lines = [cat(inner, kw('switch'), ' (', printer.expr(t.x), ') {')];
 				t.cases.forEach(c => {
-					this.labels.add(c.jump);
-					lines.push(cat(inner, kw('case'), ' ', tok(K.number, String(c.value)), ':'), cat(inner + INDENT, kw('goto'), ' ', this.label(c.jump), ';'));
+					lines.push(cat(inner, kw('case'), ' ', tok(K.number, String(c.value)), ':'), cat(inner + INDENT, this.jump({ op: 'bitv', value: c.jump })));
 				});
 				lines.push(cat(inner, '}'));
 				return t.guard ? [cat(ind, kw('if'), ' (', printer.expr(t.guard), ') {')].concat(lines, [cat(ind, '}')]) : lines;
@@ -402,11 +573,13 @@ class Decompiler {
 
 	blockLines(address, ind) {
 		const block = this.blocks.get(address);
-		const lines = [];
-		if (this.labels.has(address)) {
-			lines.push(cat(ind.slice(INDENT.length), this.label(address), ':'));
+		const label = this.labelLine(address, ind);
+		const lines = this.lines(block, ind);
+		if (!label) {
+			return lines;
 		}
-		return lines.concat(this.lines(block, ind));
+		// C requires a statement after a label.
+		return [lines.length ? label : cat(label, ' ;')].concat(lines);
 	}
 
 	flow() {
@@ -429,13 +602,14 @@ class Decompiler {
 		const ast = Structurer.buildAst(this.flow(), this.graph.entry);
 		const emitted = new Set();
 		collect(ast, this.labels, emitted);
+		this.collectLabels();
 		// blocks the structurer cannot reach yet (i.e. switch cases)
 		const referenced = new Set();
 		this.blocks.forEach(b => {
 			[b.jump, b.fail].forEach(x => x !== undefined && referenced.add(x));
 			b.cases.forEach(c => referenced.add(c.jump));
 		});
-		const unreached = Array.from(this.blocks.keys()).filter(a => !emitted.has(a) && referenced.has(a) && !this.blocks.get(a).pure);
+		const unreached = Array.from(this.blocks.keys()).filter(a => !emitted.has(a) && referenced.has(a));
 		unreached.forEach(a => {
 			const block = this.blocks.get(a);
 			this.labels.add(a);
@@ -445,7 +619,9 @@ class Decompiler {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
 			block: (address, ind) => this.blockLines(address, ind),
-			label: node => this.label(this.blockOf(node)),
+			label: node => this.label(node),
+			stmtLabel: (node, ind) => this.labelLine(node, ind),
+			hasLabel: node => this.labels.has(node) && !this.printed.has(node),
 		};
 		const body = Structurer.printAst(ast, hooks, INDENT);
 		unreached.forEach(a => {
@@ -458,7 +634,7 @@ class Decompiler {
 				body.push(cat(INDENT, kw('goto'), ' ', this.label(block.jump), ';'));
 			}
 		});
-		const locals = this.ssa.stackVariables().map(v => {
+		const locals = this.ssa.variables().map(v => {
 			const size = v.size ? cat('[', tok(K.number, hex(v.size)), ']') : null;
 			return cat(INDENT, tok(K.type, uint(v.bits)), ' ', tok(K.variable, v.name), size, ';');
 		});
@@ -504,6 +680,10 @@ export default function main() {
 		if (!context) {
 			console.log('jsdec.il: this architecture does not support RzIL.');
 			return;
+		}
+		if (!context.lr && context.regs.some(r => r.name === 'lr')) {
+			// not all the register profiles define the role (i.e. ppc)
+			context.lr = 'lr';
 		}
 		const graph = rizin.il_graph();
 		if (!graph.blocks.length) {

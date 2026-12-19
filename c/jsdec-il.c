@@ -418,7 +418,8 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 	if (aop.jump != UT64_MAX) {
 		js_set_ut64(ctx, op, "jump", aop.jump);
 	}
-	if ((aop.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_RET) {
+	ut32 type = aop.type & RZ_ANALYSIS_OP_TYPE_MASK;
+	if (type == RZ_ANALYSIS_OP_TYPE_RET || type == RZ_ANALYSIS_OP_TYPE_CRET) {
 		JS_SetPropertyStr(ctx, op, "ret", JS_TRUE);
 	}
 	if (aop.delay > 0) {

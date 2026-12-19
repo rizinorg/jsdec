@@ -279,9 +279,9 @@ export default class SSA {
 		}
 		const entry = e => isVar(e) && e.name === this.lr && e.ver === 0;
 		const returnAddress = e => {
-			if (e && e.op === 'logand' && e.y && e.y.op === 'bitv') {
-				// the lowest bit selects the instruction set (i.e. arm/thumb)
-				e = e.x;
+			if (e && e.op === 'logand' && e.x && e.y && (e.x.op === 'bitv' || e.y.op === 'bitv')) {
+				// the lowest bits are not part of the address (i.e. arm/thumb, ppc)
+				e = e.y.op === 'bitv' ? e.x : e.y;
 			}
 			if (entry(e)) {
 				return true;
@@ -313,11 +313,28 @@ export default class SSA {
 	}
 
 	/**
-	 * Stack variables still used after the simplifications: [{ name, bits, size }]
+	 * Variables still used after the simplifications, i.e. the stack ones and the
+	 * temporaries (which are not registers): [{ name, bits, size }]
 	 * sorted by name; size is set for the arrays (objects known only by their address).
 	 */
-	stackVariables() {
+	variables() {
 		const names = new Set();
+		// name => bits
+		const temporaries = new Map();
+		const temporary = (name, bits) => {
+			if (bits && !this.printer.regs.has(name)) {
+				temporaries.set(name, Math.max(bits, temporaries.get(name) || 0));
+			}
+		};
+		const sets = e => {
+			if (!e || typeof e !== 'object') {
+				return;
+			}
+			if (e.op === 'set') {
+				temporary(e.name, this.printer.width(e.x));
+			}
+			Object.keys(e).forEach(k => k !== 'op' && sets(e[k]));
+		};
 		const found = e => {
 			if (!e || typeof e !== 'object') {
 				return;
@@ -330,16 +347,20 @@ export default class SSA {
 		this.blocks.forEach(b =>
 			b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
 				defsOf(s).forEach(n => names.add(n));
+				if (s.kind === 'assign') {
+					temporary(s.name, s.bits || this.printer.width(s.x));
+				} else if (s.kind === 'effect') {
+					sets(s.il);
+				}
 				roots(s).forEach(([o, k]) => found(o[k]));
 			})
 		);
-		if (!this.locals) {
-			return [];
-		}
 		const promoted = Array.from(this.locals.promoted).map(([name, bits]) => ({ name, bits, size: null }));
 		const named = Array.from(this.locals.named).map(([name, v]) => ({ name, bits: v.bits, size: v.size }));
-		return promoted
-			.concat(named)
+		const stack = promoted.concat(named);
+		stack.forEach(v => temporaries.delete(v.name));
+		return stack
+			.concat(Array.from(temporaries).map(([name, bits]) => ({ name, bits, size: null })))
 			.filter(v => names.has(v.name))
 			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	}

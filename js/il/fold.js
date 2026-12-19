@@ -39,6 +39,19 @@ function width(e) {
 	}
 }
 
+// operations with the width of their first operand
+const SAME_WIDTH = ['add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot'];
+
+// as width(), but also looks into the operations.
+function deepWidth(e) {
+	if (!e) {
+		return undefined;
+	} else if (e.op === 'ite') {
+		return deepWidth(e.x) || deepWidth(e.y);
+	}
+	return SAME_WIDTH.includes(e.op) ? deepWidth(e.x) : width(e);
+}
+
 // structural equality of two expressions.
 function equal(a, b) {
 	if (a === b) {
@@ -59,6 +72,12 @@ const BINARY = {
 	logand: (x, y) => x & y,
 	logor: (x, y) => x | y,
 	logxor: (x, y) => x ^ y,
+};
+
+// the division by zero is never folded.
+const DIVISION = {
+	div: (x, y) => x / y,
+	mod: (x, y) => x % y,
 };
 
 /*
@@ -123,6 +142,10 @@ function combineCompare(n) {
 		}
 		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && sameEq(other, cmp.x, cmp.y)) {
 			return { op: cmp.op === 'ult' ? 'ule' : 'sle', x: cmp.x, y: cmp.y, mirror: cmp.mirror };
+		}
+		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && other.op === (cmp.op === 'ult' ? 'ule' : 'sle') && equal(cmp.x, other.x) && equal(cmp.y, other.y)) {
+			// a < b || a <= b => a <= b
+			return other;
 		}
 		if (n.op === 'or' && (cmp.op === 'ult' || cmp.op === 'slt') && other.op === cmp.op && equal(cmp.x, other.y) && equal(cmp.y, other.x)) {
 			// a < b || b < a => a != b
@@ -224,6 +247,111 @@ function distribute(n) {
 	return pure({ op: 'ite', cond, x: t, y: f });
 }
 
+/**
+ * Shift by a constant with a constant fill bit, when the value is constant or
+ * completely shifted out (which is undefined in C).
+ */
+function shift(n) {
+	const { x, y } = n;
+	const bits = deepWidth(x);
+	if (!bits || !isConst(y) || !isBool(n.fill)) {
+		return n;
+	}
+	const ones = n.fill.op === 'b1';
+	if (y.value >= BigInt(bits)) {
+		return bitv(ones ? mask(bits) : 0n, bits);
+	} else if (!isConst(x)) {
+		return n;
+	}
+	// the bits shifted in
+	const low = ones ? mask(y.value) : 0n;
+	if (n.op === 'shiftl') {
+		return bitv((x.value << y.value) | low, bits);
+	}
+	return bitv((x.value >> y.value) | (low << (BigInt(bits) - y.value)), bits);
+}
+
+// bits of the value which can be set, or null when the width is unknown.
+function possibleBits(e) {
+	const bits = deepWidth(e);
+	if (!bits) {
+		return null;
+	}
+	const all = mask(bits);
+	const inner = x => {
+		const value = possibleBits(x);
+		return value === null ? all : value;
+	};
+	const zeros = !e.fill || e.fill.op === 'b0';
+	switch (e.op) {
+		case 'bitv':
+			return e.value;
+		case 'logand':
+			return inner(e.x) & inner(e.y);
+		case 'logor':
+		case 'logxor':
+			return (inner(e.x) | inner(e.y)) & all;
+		case 'cast':
+			return zeros ? inner(e.x) & all : all;
+		case 'shiftl':
+			return zeros && isConst(e.y) && e.y.value < BigInt(bits) ? (inner(e.x) << e.y.value) & all : all;
+		case 'shiftr':
+			return zeros && isConst(e.y) ? inner(e.x) >> e.y.value : all;
+		default:
+			return all;
+	}
+}
+
+const isZeroExtension = e => !!e && e.op === 'cast' && (!e.fill || e.fill.op === 'b0') && deepWidth(e.x) >= 8 && deepWidth(e.x) < e.bits;
+
+// operations which C evaluates without changing the value, also when the operands are promoted to int.
+const PROMOTABLE = ['var', 'load', 'loadw', 'logand', 'logor', 'logxor'];
+
+/**
+ * x & c: drops the operands of x which do not set any bit of c (i.e. half of a
+ * rotate), the useless masks, and masks the value before its zero extension.
+ */
+function maskValue(n) {
+	const { x, y } = n;
+	if (x.op === 'logand' && isConst(x.y) && x.y.bits === y.bits) {
+		return pure({ op: 'logand', x: x.x, y: bitv(x.y.value & y.value, y.bits) });
+	}
+	if (x.op === 'logor' || x.op === 'logxor') {
+		for (const [drop, keep] of [[x.x, x.y], [x.y, x.x]]) {
+			const bits = possibleBits(drop);
+			if (bits !== null && (bits & y.value) === 0n) {
+				return pure({ op: 'logand', x: keep, y });
+			}
+		}
+	}
+	if (isZeroExtension(x)) {
+		const bits = deepWidth(x.x);
+		return pure({ op: 'cast', bits: x.bits, fill: { op: 'b0' }, x: pure({ op: 'logand', x: x.x, y: bitv(y.value, bits) }) });
+	}
+	const bits = possibleBits(x);
+	if (bits !== null && (bits & ~y.value) === 0n) {
+		return x;
+	}
+	return null;
+}
+
+/**
+ * (uintN_t)(x op y) => (uintN_t)x op (uintN_t)y, when the operands are constants
+ * or casts. C promotes the small integers to int, so the operations with a carry
+ * are changed only when the result has at least 32 bits.
+ */
+const isNarrowable = (e, ops) => isConst(e) || (!!e && (e.op === 'cast' || (ops.includes(e.op) && isNarrowable(e.x, ops) && isNarrowable(e.y, ops))));
+
+function narrow(n) {
+	const x = n.x;
+	const ops = n.bits >= 32 ? ['logand', 'logor', 'logxor', 'add', 'sub', 'mul'] : ['logand', 'logor', 'logxor'];
+	if (n.bits < 8 || !x || !ops.includes(x.op) || !isNarrowable(x, ops) || !(deepWidth(x) > n.bits)) {
+		return null;
+	}
+	const side = e => pure({ op: 'cast', bits: n.bits, fill: { op: 'b0' }, x: e });
+	return pure({ op: x.op, x: side(x.x), y: side(x.y) });
+}
+
 // reader of the constant memory: (address, bits) => BigInt or null
 let memory = null;
 
@@ -233,6 +361,8 @@ function setMemory(reader) {
 
 // operations on bitvectors
 const BITVECTOR_OPS = ['append', 'cast', 'add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot'];
+
+const COMMUTATIVE = ['add', 'mul', 'logand', 'logor', 'logxor'];
 
 const PURE_KEYS = ['x', 'y', 'z', 'cond', 'fill', 'key', 'body', 'rmode'];
 const EFFECT_KEYS = ['t', 'f', 'data', 'ctrl'];
@@ -245,6 +375,12 @@ function pure(e) {
 		return e;
 	}
 	const n = Object.assign({}, e);
+	if (n.op === 'let' && !n.typed) {
+		// the variable gets the width of its value, so the body can be folded.
+		const bits = deepWidth(n.x);
+		n.typed = true;
+		n.body = bits ? bind(n.body, n.name, { op: 'var', kind: 'let', name: n.name, bits }) : n.body;
+	}
 	PURE_KEYS.forEach(k => {
 		if (n[k] && typeof n[k] === 'object') {
 			n[k] = pure(n[k]);
@@ -257,6 +393,10 @@ function pure(e) {
 				n[k] = bitv(n[k].op === 'b1' ? 1n : 0n, 1);
 			}
 		});
+	}
+	if (COMMUTATIVE.includes(n.op) && isConst(n.x) && n.y && !isConst(n.y)) {
+		// the constants are on the right
+		[n.x, n.y] = [n.y, n.x];
 	}
 	const { x, y } = n;
 	const distributed = distribute(n);
@@ -285,7 +425,7 @@ function pure(e) {
 			return bitv((x.x.value << BigInt(low)) & y.value, y.bits);
 		}
 	}
-		const zero = e => isConst(e) && e.value === 0n;
+	const zero = e => isConst(e) && e.value === 0n;
 	if (['add', 'sub', 'logor', 'logxor', 'shiftl', 'shiftr'].includes(n.op) && zero(y) && !(n.fill && n.fill.op !== 'b0' && n.op.startsWith('shift'))) {
 		// x + 0 => x
 		return x;
@@ -313,7 +453,28 @@ function pure(e) {
 	}
 	if (n.op === 'cast' && x && x.op === 'cast' && x.bits >= n.bits) {
 		// (uint32_t)(uint64_t)y => (uint32_t)y
-		return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x });
+		// when y is smaller than both, it is extended as by the inner cast.
+		const bits = deepWidth(x.x);
+		return pure({ op: 'cast', bits: n.bits, fill: bits && bits >= n.bits ? { op: 'b0' } : x.fill, x: x.x });
+	}
+	if (n.op === 'logand' && isConst(y) && x) {
+		const masked = maskValue(n);
+		if (masked) {
+			return masked;
+		}
+	}
+	if (n.op === 'cast') {
+		const narrowed = narrow(n);
+		if (narrowed) {
+			return narrowed;
+		}
+	}
+	if (['eq', 'ule', 'ult'].includes(n.op) && isConst(y) && isZeroExtension(x) && PROMOTABLE.includes(x.x.op) && y.value <= mask(deepWidth(x.x))) {
+		// (uint32_t)x == 1 => x == 1
+		return pure(Object.assign({}, n, { x: x.x, y: bitv(y.value, deepWidth(x.x)) }));
+	}
+	if (n.op === 'is_zero' && isZeroExtension(x) && PROMOTABLE.includes(x.x.op)) {
+		return pure({ op: 'is_zero', x: x.x });
 	}
 	// (a + c1) + c2 => a + (c1 + c2), also with sub.
 	if ((n.op === 'add' || n.op === 'sub') && isConst(y) && x && (x.op === 'add' || x.op === 'sub') && isConst(x.y) && x.y.bits === y.bits) {
@@ -322,8 +483,11 @@ function pure(e) {
 		const value = (inner + outer) & mask(y.bits);
 		return value === 0n ? x.x : { op: 'add', x: x.x, y: bitv(value, y.bits) };
 	}
-		if (BINARY[n.op] && isConst(x) && isConst(y)) {
+	if (BINARY[n.op] && isConst(x) && isConst(y)) {
 		return bitv(BINARY[n.op](x.value, y.value), x.bits);
+	}
+	if (DIVISION[n.op] && isConst(x) && isConst(y) && y.value !== 0n) {
+		return bitv(DIVISION[n.op](x.value, y.value), x.bits);
 	}
 	if (COMPARE[n.op] && isConst(x) && isConst(y)) {
 		return bool(COMPARE[n.op](x.value, y.value, x.bits));
@@ -392,6 +556,13 @@ function pure(e) {
 			if (equal(x, y)) {
 				return x;
 			}
+			if (n.cond && n.cond.op === 'msb' && x && y && x.op === 'cast' && y.op === 'cast' && x.bits === y.bits && equal(x.x, n.cond.x) && equal(y.x, n.cond.x)) {
+				// msb (v) ? sign extension : zero extension => sign extension
+				const signs = x.fill && (x.fill.op === 'b1' || (x.fill.op === 'msb' && equal(x.fill.x, x.x)));
+				if (signs && y.fill && y.fill.op === 'b0') {
+					return { op: 'cast', bits: x.bits, fill: { op: 'msb', x: x.x }, x: x.x };
+				}
+			}
 			if (isBool(n.cond)) {
 				return n.cond.op === 'b1' ? x : y;
 			}
@@ -426,9 +597,8 @@ function pure(e) {
 			// sign/one extension
 			return bitv(x.value | (mask(n.bits) & ~mask(x.bits)), n.bits);
 		case 'shiftl':
-			return isConst(x) && isConst(y) && n.fill && n.fill.op === 'b0' ? bitv(x.value << y.value, x.bits) : n;
 		case 'shiftr':
-			return isConst(x) && isConst(y) && n.fill && n.fill.op === 'b0' ? bitv(x.value >> y.value, x.bits) : n;
+			return shift(n);
 		default:
 			return n;
 	}

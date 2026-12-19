@@ -118,7 +118,7 @@ function findJump(e) {
 }
 
 // replaces the variables (not let bound) with the given values.
-function replaceVars(e, values) {
+export function replaceVars(e, values) {
 	if (!e || typeof e !== 'object' || !values.size) {
 		return e;
 	}
@@ -128,6 +128,37 @@ function replaceVars(e, values) {
 	const n = Array.isArray(e) ? [] : {};
 	Object.keys(e).forEach(k => {
 		n[k] = k === 'op' ? e[k] : replaceVars(e[k], values);
+	});
+	return n;
+}
+
+// replaces the reads of a let bound variable (the inner lets can shadow it).
+function replaceLet(e, name, value) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (e.op === 'var' && e.kind === 'let') {
+		return e.name === name ? clone(value) : e;
+	}
+	const n = Array.isArray(e) ? [] : {};
+	Object.keys(e).forEach(k => {
+		const shadowed = e.op === 'let' && e.name === name && k === 'body';
+		n[k] = k === 'op' || shadowed ? e[k] : replaceLet(e[k], name, value);
+	});
+	return n;
+}
+
+// rebuilds the expression (or effect) where bind (name, value, body) replaces the lets, the outer ones first.
+function removeLets(e, bind) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (e.op === 'let') {
+		return removeLets(bind(e.name, removeLets(e.x, bind), e.body), bind);
+	}
+	const n = Array.isArray(e) ? [] : {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : removeLets(e[k], bind);
 	});
 	return n;
 }
@@ -200,6 +231,8 @@ export default class Lowering {
 		const ops = block.ops;
 		ops.forEach((op, i) => {
 			this.op = op;
+			// names which cannot be used by the temporaries of the instruction
+			this.names = writes(op.il);
 			const isLast = i === ops.length - 1;
 			if (!op.il) {
 				this.push({ kind: 'effect', il: null, uses: [], defs: [] });
@@ -233,18 +266,46 @@ export default class Lowering {
 			}
 			this.term = { kind: 'cond', x, op: ops[ops.length - 1] };
 		}
+		['x', 'guard', 'target'].forEach(k => {
+			if (this.term && this.term[k]) {
+				this.term[k] = this.hoist(this.term[k]);
+			}
+		});
 		block.stmts = this.stmts;
 		block.term = this.term;
 	}
 
+	/**
+	 * The variables bound within an expression (let) become temporaries, assigned
+	 * before the statement: C cannot declare variables in an expression.
+	 */
+	hoist(e) {
+		return removeLets(e, (name, x, body) => {
+			let unique = name;
+			for (let i = 2; this.names.has(unique) || this.printer.regs.has(unique); i++) {
+				unique = name + '_' + i;
+			}
+			this.names.add(unique);
+			const bits = this.printer.width(x);
+			this.printer.locals.set(unique, bits);
+			this.push({ kind: 'assign', name: unique, x, bits, local: true });
+			return replaceLet(body, name, { op: 'var', name: unique, kind: 'local', bits });
+		});
+	}
+
 	push(stmt) {
 		stmt.op = this.op;
+		['x', 'key', 'value', 'target', 'cond'].forEach(k => {
+			if (stmt[k]) {
+				stmt[k] = this.hoist(stmt[k]);
+			}
+		});
 		this.stmts.push(stmt);
 	}
 
 	jump(block, op, dst) {
 		const x = clone(dst);
-		if (op.ret) {
+		if (op.ret && x.op !== 'ite') {
 			return { kind: 'return', x: this.ret ? variable(this.ret) : null, op };
 		} else if (x.op === 'bitv') {
 			return { kind: 'tail', target: x, op };
@@ -427,6 +488,8 @@ export default class Lowering {
 	}
 
 	opaque(e) {
+		// nothing can be hoisted out of an effect (i.e. a loop), so the values are copied.
+		e = removeLets(e, (name, x, body) => replaceLet(body, name, x));
 		const defs = Array.from(writes(e));
 		if (e.op === 'branch') {
 			// the condition is kept apart, so it can be simplified like the other expressions.

@@ -287,6 +287,10 @@ export default class ILPrinter {
 				// (int32_t)(uint32_t)x => (int32_t)x
 				e = e.x;
 			}
+			if (e && e.op === 'cast' && e.bits === bits && e.fill && e.fill.op === 'msb' && this.width(e.x) < bits) {
+				// already signed
+				return this.expr(e);
+			}
 			return cat(cast, this.wrap(e, P.unary, false));
 		};
 		return { s: cat(operand(x), ' ' + info[0] + ' ', operand(y)), p: info[1], binary: true };
@@ -305,10 +309,47 @@ export default class ILPrinter {
 			const bits = this.width(e.x);
 			left = cat(this.castTo(bits ? sint(bits) : 'signed'), this.wrap(e.x, P.unary, false));
 		} else if (fill && fill.op !== 'b0') {
-			// fill with a non constant bit (or ones)
-			return { s: this.macro('SHIFT', [this.expr(e.x), operator, this.expr(e.y), this.expr(fill)]), p: P.primary };
+			return this.filledShift(e, operator);
 		}
 		return { s: cat(left, ' ' + operator + ' ', this.wrap(e.y, P.shift + 1, true)), p: P.shift, binary: true };
+	}
+
+	/**
+	 * Shift which fills with ones or with a non constant bit (i.e. ARM rrx); C
+	 * only fills with zeros, so the bits shifted in are added after:
+	 *   SHIFT(x, >>, 1, c)    => ((uintN_t)c << (N - 1)) | (x >> 1)
+	 *   SHIFT(x, >>, n, c)    => (c ? ones : 0) | (x >> n), n constant
+	 *   SHIFT(x, >>, n, true) => ~(~x >> n), n not constant
+	 */
+	filledShift(e, operator) {
+		const { x, y, fill } = e;
+		const bits = this.width(x);
+		if (!bits) {
+			return { s: this.macro('SHIFT', [this.expr(x), operator, this.expr(y), this.expr(fill)]), p: P.primary };
+		}
+		const b0 = { op: 'b0' };
+		const bitv = value => ({ op: 'bitv', bits, value });
+		const choose = (ones, zeros) => (fill.op === 'b1' ? ones : { op: 'ite', cond: fill, x: ones, y: zeros });
+		const zeros = { op: e.op, fill: b0, x, y };
+		if (y.op !== 'bitv') {
+			const lognot = v => ({ op: 'lognot', x: v });
+			return this.node(choose(lognot({ op: e.op, fill: b0, x: lognot(x), y }), zeros));
+		}
+		const all = (1n << BigInt(bits)) - 1n;
+		if (y.value >= BigInt(bits)) {
+			return this.node(choose(bitv(all), bitv(0n)));
+		} else if (y.value === 0n) {
+			return this.node(x);
+		}
+		// position of the lowest bit shifted in
+		const position = operator === '>>' ? BigInt(bits) - y.value : 0n;
+		if (y.value === 1n && fill.op !== 'b1') {
+			const bit = { op: 'cast', bits, fill: b0, x: fill };
+			const placed = position ? { op: 'shiftl', fill: b0, x: bit, y: bitv(position) } : bit;
+			return this.node({ op: 'logor', x: placed, y: zeros });
+		}
+		const ones = ((1n << y.value) - 1n) << position;
+		return this.node({ op: 'logor', x: choose(bitv(ones), bitv(0n)), y: zeros });
 	}
 
 	cast(e) {
@@ -322,7 +363,11 @@ export default class ILPrinter {
 			return { s: cat(this.castTo(uint(e.bits)), this.wrap(e.x, P.unary, false)), p: P.unary };
 		}
 		if (fill.op === 'msb') {
-			return { s: cat(this.castTo(sint(e.bits)), this.wrap(e.x, P.unary, false)), p: P.unary };
+			// the value is unsigned, so it needs the sign before the extension.
+			const sign = from ? this.castTo(sint(from)) : null;
+			// (int32_t)(uint32_t)x => (int32_t)x
+			const x = from && e.x.op === 'cast' && (!e.x.fill || e.x.fill.op === 'b0') ? e.x.x : e.x;
+			return { s: cat(this.castTo(sint(e.bits)), sign, this.wrap(x, P.unary, false)), p: P.unary };
 		}
 		return { s: this.macro('CAST', [this.number(String(e.bits)), this.expr(fill), this.expr(e.x)]), p: P.primary };
 	}
