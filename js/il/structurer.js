@@ -10,6 +10,7 @@
  *           - only one of them => unconditional goto
  *           - neither => leaf / exit (terminates: true when its statements already
  *             leave the function, so no return is added after them)
+ *           - duplicate: true when a goto to this leaf is replaced by a copy of it
  *         every jump/fail must be the address of one of the blocks.
  * Output: AST (statements + boolean expressions).
  *
@@ -42,6 +43,7 @@ function buildCfg(flowGraph, entry) {
             name: n.address, address: n.address, cond,
             t: cond ? n.jump : null, f: cond ? n.fail : null,
             succs, preds: [], terminates: !!n.terminates,
+            duplicate: !!n.duplicate && !succs.length,
         });
     }
     if (!info.has(entry)) {throw new Error(`unknown entry block ${entry}`);}
@@ -277,6 +279,9 @@ function buildAst(flowGraph, entry, targets = new Set()) {
 
     const block = n => ({ type: 'block', name: n, address: info.get(n).address, terminates: info.get(n).terminates });
 
+    // jump to a block which is (or will be) somewhere else: the short returns are copied instead.
+    const jumpTo = n => (info.get(n).duplicate ? block(n) : { type: 'goto', target: n });
+
     /*
      * Condition cluster: a single-entry group of conditional blocks that are
      * only reachable from inside the group (so they are evaluated with
@@ -485,10 +490,10 @@ function buildAst(flowGraph, entry, targets = new Set()) {
                 for (let k = top; k >= 0; k--) {
                     const d = loopStack[k];
                     if (n === d.header) { out.push(k === top ? { type: 'continue' } : { type: 'goto', target: n }); jumped = true; break; }
-                    if (n === d.follow) { out.push(k === top ? { type: 'break' } : { type: 'goto', target: n }); jumped = true; break; }
+                    if (n === d.follow) { out.push(k === top ? { type: 'break' } : jumpTo(n)); jumped = true; break; }
                 }
                 if (jumped) {break;}
-                if (emitted.has(n)) { out.push({ type: 'goto', target: n }); break; }
+                if (emitted.has(n)) { out.push(jumpTo(n)); break; }
                 const L = loops.get(n);
                 if (L) {
                     const r = structureLoop(L, loopStack);

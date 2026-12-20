@@ -72,6 +72,9 @@ function resolveJump(il) {
 	return { op: 'seq', list: list.slice(0, index).concat([Object.assign({}, jmp, { dst })]) };
 }
 
+// max statements of a return block which is copied in place of a goto
+const MAX_DUPLICATE = 2;
+
 // control flow of a block without successors
 const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, negated: false, pure: false, switchGuard: null };
 
@@ -658,7 +661,8 @@ class Decompiler {
 		this.blocks.forEach(b => {
 			if (!b.conditional || b.pure) {
 				const terminates = !!b.term && (['return', 'tail', 'goto'].includes(b.term.kind) || (b.term.kind === 'switch' && !b.term.guard));
-				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates });
+				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= MAX_DUPLICATE;
+				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates, duplicate });
 				return;
 			}
 			// statements first, then the condition (which can be part of a cluster).

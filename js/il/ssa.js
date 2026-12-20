@@ -368,7 +368,8 @@ export default class SSA {
 
 	simplify() {
 		for (let i = 0; i < 16; i++) {
-			const changed = this.inline();
+			const inlined = this.inline();
+			const changed = this.extensions() || inlined;
 			// the inlining can leave unused definitions, which can block the next inlining.
 			this.deadCode();
 			if (!changed) {
@@ -806,6 +807,76 @@ export default class SSA {
 				const block = this.blocks.get(a);
 				block.stmts = block.stmts.filter(s => s !== null);
 			});
+		}
+		return changed;
+	}
+
+	/**
+	 * True when all the values which can reach the variable do not change if
+	 * they are cut to `bits` and extended again.
+	 */
+	fitsIn(node, bits, isSigned, seen = new Set()) {
+		const k = key(node.name, node.ver);
+		if (seen.has(k)) {
+			// a loop does not add other values.
+			return true;
+		}
+		seen.add(k);
+		const def = this.defs.get(k);
+		if (!def) {
+			return false;
+		}
+		if (def.kind === 'phi') {
+			return Array.from(def.args.values()).every(x => this.fitsIn(x, bits, isSigned, seen));
+		}
+		if (def.kind !== 'assign') {
+			return false;
+		}
+		const value = e => {
+			if (e.op === 'ite') {
+				return value(e.x) && value(e.y);
+			}
+			return isVar(e) && e.bits === node.bits ? this.fitsIn(e, bits, isSigned, seen) : Fold.fitsIn(e, bits, isSigned);
+		};
+		return value(def.x);
+	}
+
+	/**
+	 * Removes the extensions which do nothing: (int64_t)(int32_t)x => x, when all
+	 * the values of x fit. Returns true when something changed.
+	 */
+	extensions() {
+		let changed = false;
+		const remove = e => {
+			if (!e || typeof e !== 'object') {
+				return e;
+			}
+			const inner = e.op === 'cast' && e.x && e.x.op === 'cast' ? e.x : null;
+			if (inner && isVar(inner.x) && inner.x.bits === e.bits && inner.bits < e.bits) {
+				const isSigned = Fold.isSignExtension(e);
+				if ((isSigned || Fold.isZeroExtension(e)) && this.fitsIn(inner.x, inner.bits, isSigned)) {
+					changed = true;
+					return inner.x;
+				}
+			}
+			let n = e;
+			Object.keys(e).forEach(k => {
+				const x = k === 'op' ? e[k] : remove(e[k]);
+				if (x !== e[k]) {
+					n = n === e ? Object.assign({}, e) : n;
+					n[k] = x;
+				}
+			});
+			return n;
+		};
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.stmts.concat(block.term ? [block.term] : []).forEach(s => inlineRoots(s).forEach(([o, k]) => {
+				const x = remove(o[k]);
+				if (x !== o[k]) {
+					o[k] = Fold.pure(x);
+				}
+			}));
 		}
 		return changed;
 	}

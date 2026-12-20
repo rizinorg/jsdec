@@ -390,6 +390,41 @@ function narrowDivision(n) {
 	return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: { op: x.op, x: side(x.x), y: side(x.y) } });
 }
 
+// comparisons of zero extended values: they are never negative.
+const UNSIGNED = { eq: 'eq', ule: 'ule', ult: 'ult', sle: 'ule', slt: 'ult' };
+
+/**
+ * Comparison of values (or constants) extended in the same way: the original
+ * values are compared, because the sign extension keeps both the signed and the
+ * unsigned order, and the zero extension the unsigned one:
+ *   (int64_t)(int32_t)x == 2 => (uint32_t)x == 2
+ *   (uint32_t)a != (uint32_t)b => a != b
+ * Returns null when nothing can be removed.
+ */
+function compareNarrow(n) {
+	return compareExtended(n, isSignExtension, n.op) || compareExtended(n, isZeroExtension, UNSIGNED[n.op]);
+}
+
+function compareExtended(n, isExtension, op) {
+	const extended = [n.x, n.y].filter(isExtension);
+	if (!extended.length) {
+		return null;
+	}
+	const bits = deepWidth(extended[0].x);
+	const fits = e => {
+		if (isConst(e)) {
+			return isExtension === isSignExtension ? signed(e.value, e.bits) === signed(e.value & mask(bits), bits) : e.value <= mask(bits);
+		}
+		// C promotes the operations on small integers to int, which keeps the carry.
+		return isExtension(e) && deepWidth(e.x) === bits && (bits >= 32 || e.x.op === 'cast' || PROMOTABLE.has(e.x.op));
+	};
+	if (bits < 8 || !fits(n.x) || !fits(n.y)) {
+		return null;
+	}
+	const side = e => (isConst(e) ? bitv(e.value, bits) : e.x);
+	return pure(Object.assign({}, n, { op, x: side(n.x), y: side(n.y) }));
+}
+
 // reader of the constant memory: (address, bits) => BigInt or null
 let memory = null;
 
@@ -540,6 +575,16 @@ function pure(e) {
 		// (uint32_t)x == 1 => x == 1
 		return pure(Object.assign({}, n, { x: x.x, y: bitv(y.value, deepWidth(x.x)) }));
 	}
+	if (COMPARE[n.op]) {
+		const narrowed = compareNarrow(n);
+		if (narrowed) {
+			return narrowed;
+		}
+	}
+	if ((n.op === 'is_zero' || n.op === 'msb') && isSignExtension(x) && deepWidth(x.x) >= 8 && (deepWidth(x.x) >= 32 || x.x.op === 'cast' || PROMOTABLE.has(x.x.op))) {
+		// the extension changes neither the sign nor if it is zero
+		return pure({ op: n.op, x: x.x });
+	}
 	if (n.op === 'ult' && x && x.op === 'add' && isConst(x.y) && x.y.value !== 0n && (equal(x.x, y) || (isConst(y) && y.value === x.y.value))) {
 		// x + c < x, x + c < c (carry) => x >= -c
 		return pure({ op: 'ule', x: bitv(-x.y.value, x.y.bits), y: x.x });
@@ -686,6 +731,20 @@ function pure(e) {
 }
 
 /**
+ * True when the value does not change if it is cut to `bits` and then extended again.
+ */
+function fitsIn(e, bits, isSigned) {
+	if (isConst(e)) {
+		return isSigned ? signed(e.value, e.bits) === signed(e.value & mask(bits), bits) : e.value <= mask(bits);
+	}
+	if (isSigned && isSignExtension(e) && deepWidth(e.x) <= bits) {
+		return true;
+	}
+	const possible = possibleBits(e);
+	return possible !== null && possible <= mask(isSigned ? bits - 1 : bits);
+}
+
+/**
  * Folds every expression of an effect.
  */
 function effect(e) {
@@ -717,4 +776,4 @@ function effect(e) {
 	return n;
 }
 
-export default { pure, effect, equal, setMemory };
+export default { pure, effect, equal, fitsIn, isSignExtension, isZeroExtension, setMemory };
