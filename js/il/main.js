@@ -427,11 +427,12 @@ class Block {
 class Decompiler {
 	constructor(context, graph, options) {
 		this.graph = graph;
+		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
+		context = Object.assign({}, context, { regs: rules.registers(context.regs) });
 		this.context = context;
 		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
 		const addresses = new Set(graph.blocks.map(b => b.address));
-		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
 		rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
 		const preds = new Map();

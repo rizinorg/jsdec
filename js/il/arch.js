@@ -19,6 +19,8 @@
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
+ *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
+ *                a status register, when the rules split it)
  * Everything else is generic and must not be added here.
  */
 
@@ -30,6 +32,7 @@ import PPC from './arch.ppc.js';
 import SUPERH from './arch.sh.js';
 import HEXAGON from './arch.hexagon.js';
 import SPARC from './arch.sparc.js';
+import V850 from './arch.v850.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -130,6 +133,8 @@ function rulesOf(arch, bits) {
 			return PPC();
 		case 'sparc':
 			return SPARC();
+		case 'v850':
+			return V850(HELPERS);
 		case 'hexagon':
 			return HEXAGON();
 		case 'sh':
@@ -199,6 +204,11 @@ export default class ArchRules {
 	// registers set by a caller, from the ones of the calling convention.
 	args(names) {
 		return this.rules.args ? this.rules.args(names) : names;
+	}
+
+	// the registers of the context with the ones added by the rules.
+	registers(regs) {
+		return regs.concat(this.rules.registers || []);
 	}
 
 	get packets() {
