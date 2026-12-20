@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * Constant folding of RzIL expressions (bitvectors only); the objects are
- * rebuilt, the input is never modified.
+ * Constant folding of RzIL expressions (see floats.js for the floats); the objects
+ * are rebuilt, the input is never modified.
  */
+
+import Floats from './floats.js';
 
 const masks = new Map();
 
@@ -57,6 +59,8 @@ function deepWidth(e) {
 		return deepWidth(e.x) || deepWidth(e.y);
 	} else if (BOOLEAN_OPS.has(e.op)) {
 		return 1;
+	} else if (e.op === 'fbits') {
+		return Floats.bitsOf(e.x);
 	}
 	return SAME_WIDTH.has(e.op) ? deepWidth(e.x) : width(e);
 }
@@ -222,7 +226,7 @@ function bind(e, name, value) {
 }
 
 // ops which always produce a boolean
-const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero', 'ite']);
+const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero', 'ite', 'fcmp']);
 
 const isValue = e => isConst(e) || isBool(e);
 // a constant or an ite tree of constants.
@@ -650,6 +654,10 @@ function pure(e) {
 	const distributed = distribute(n);
 	if (distributed) {
 		return distributed;
+	}
+	const float = x ? Floats.fold(n, equal) : null;
+	if (float) {
+		return float;
 	}
 	if (n.op === 'append' && isConst(x) && isConst(y)) {
 		return bitv((x.value << BigInt(y.bits)) | y.value, x.bits + y.bits);

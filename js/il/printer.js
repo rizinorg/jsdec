@@ -10,6 +10,7 @@
  * No simplification is done here.
  */
 
+import Floats from './floats.js';
 import Fold from './fold.js';
 import { K, cat, tok, join } from './tokens.js';
 
@@ -55,6 +56,16 @@ const BINARY = {
 
 const SIGNED = { sdiv: ['/', P.mul], smod: ['%', P.mul], sle: ['<=', P.relational], slt: ['<', P.relational] };
 
+// comparisons of floats: in C only != is true when one of them is a NaN.
+const { LESS, EQUAL, GREATER, UNORDERED, ALWAYS } = Floats;
+const FLOAT_COMPARE = new Map([
+	[LESS, ['<', P.relational]], [LESS | EQUAL, ['<=', P.relational]],
+	[GREATER, ['>', P.relational]], [GREATER | EQUAL, ['>=', P.relational]],
+	[EQUAL, ['==', P.equality]], [ALWAYS & ~EQUAL, ['!=', P.equality]],
+]);
+// the ones of math.h
+const FLOAT_MACRO = new Map([[UNORDERED, 'isunordered'], [LESS | GREATER, 'islessgreater']]);
+
 // comparisons with the constant on the left are printed mirrored (1 < x => x > 1).
 const MIRROR = { ule: ['>=', 'uge'], ult: ['>', 'ugt'], sle: ['>=', 'sge'], slt: ['>', 'sgt'], eq: ['==', 'eq'] };
 
@@ -76,7 +87,7 @@ const NEGATIVE = 'signed';
 const DIRTY = 'dirty';
 
 const BOOLEAN = ['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero',
-	'is_finite', 'is_nan', 'is_inf', 'is_fzero', 'is_fneg', 'is_fpos', 'forder', 'frequal', 'fexcept'];
+	'is_finite', 'is_nan', 'is_inf', 'is_fzero', 'is_fneg', 'is_fpos', 'forder', 'frequal', 'fexcept', 'fcmp'];
 
 // returns x when the expression is x != 0 and x is only one bit (y & 1), otherwise null.
 function testedBit(e) {
@@ -387,6 +398,12 @@ export default class ILPrinter {
 			}
 			case 'addrof':
 				return { s: cat('&', tok(K.variable, e.name)), p: P.unary };
+			case 'fcmp':
+				return this.compareFloats(e);
+			case 'float': {
+				const text = Floats.literal(e);
+				return text ? { s: this.number(text), p: text[0] === '-' ? P.unary : P.primary } : primary(this.call(e));
+			}
 			default:
 				return primary(this.call(e));
 		}
@@ -575,6 +592,24 @@ export default class ILPrinter {
 			return this.signExtended(e);
 		}
 		return this.expr(e);
+	}
+
+	/**
+	 * Comparison of floats (see floats.js); the ones which are true also for the NaNs
+	 * are the opposite of a C operator: !(x < y)
+	 */
+	compareFloats(e) {
+		const operator = FLOAT_COMPARE.get(e.when);
+		if (operator) {
+			const [symbol, p] = operator;
+			return { s: cat(this.clean(e.x, p), ' ', symbol, ' ', this.clean(e.y, p)), p, binary: true };
+		}
+		const macro = FLOAT_MACRO.get(e.when);
+		if (macro) {
+			return { s: this.macro(macro, [this.expr(e.x), this.expr(e.y)]), p: P.primary };
+		}
+		const opposite = this.compareFloats(Object.assign({}, e, { when: ALWAYS & ~e.when }));
+		return { s: opposite.binary ? cat('!(', opposite.s, ')') : cat('!', opposite.s), p: P.unary };
 	}
 
 	// any other op (mostly floats) is printed as a function call.
