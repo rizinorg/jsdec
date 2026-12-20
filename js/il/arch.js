@@ -16,6 +16,7 @@
  *                 the other rules are applied
  *   effect(il) => the replacement of the whole effect of the instruction
  *   packets => true when the first instruction of a packet has the RzIL of all of them
+ *   args(names) => the registers which a caller sets for the arguments of a call
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  * Everything else is generic and must not be added here.
@@ -28,6 +29,7 @@ import RISCV from './arch.riscv.js';
 import PPC from './arch.ppc.js';
 import SUPERH from './arch.sh.js';
 import HEXAGON from './arch.hexagon.js';
+import SPARC from './arch.sparc.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -126,6 +128,8 @@ function rulesOf(arch, bits) {
 			return RISCV(HELPERS);
 		case 'ppc':
 			return PPC();
+		case 'sparc':
+			return SPARC();
 		case 'hexagon':
 			return HEXAGON();
 		case 'sh':
@@ -190,6 +194,11 @@ export default class ArchRules {
 	constructor(arch, bits) {
 		this.bits = bits;
 		this.rules = rulesOf(arch, bits);
+	}
+
+	// registers set by a caller, from the ones of the calling convention.
+	args(names) {
+		return this.rules.args ? this.rules.args(names) : names;
 	}
 
 	get packets() {

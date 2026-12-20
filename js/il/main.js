@@ -125,6 +125,7 @@ class Block {
 		if (rules.packets) {
 			this.splitPackets();
 		}
+		this.takeDelayedJumps();
 		this.dropFallThrough();
 		this.reorderDelaySlots();
 		this.terminal();
@@ -159,6 +160,32 @@ class Block {
 			ops.push(...packet.filter(x => x !== op || x === owner).map(x => (x === owner ? Object.assign({}, x, { il: jump }) : x)));
 		}
 		this.ops = ops;
+	}
+
+	/**
+	 * Some lifters (i.e. sparc) give the jump of an instruction to its delay slot:
+	 *   call f => o7 = pc;  slot => EA = f; (slot); jmp EA
+	 * The jump goes back to its instruction, executed after the slot; the
+	 * destination is still computed before it, because the slot can change the
+	 * registers it uses (i.e. ret; restore).
+	 */
+	takeDelayedJumps() {
+		for (let i = 0; i + 1 < this.ops.length; i++) {
+			const op = this.ops[i];
+			const slot = this.ops[i + 1];
+			const list = flatten(slot.il);
+			// mips sets also the load delay slot, which is not a jump.
+			if (!(op.call || op.ret) || op.delay !== 1 || !op.il || hasJump(op.il) || !list.length || list[list.length - 1].op !== 'jmp') {
+				continue;
+			}
+			const jump = list.pop();
+			const moved = [Object.assign({}, slot, { il: { op: 'seq', list } }), Object.assign({}, op, { il: jump, delay: 0 })];
+			if (!flatten(op.il).every(isNop)) {
+				moved.unshift(Object.assign({}, op, { call: false, ret: false, delay: 0 }));
+			}
+			this.ops.splice(i, 2, ...moved);
+			i += moved.length - 1;
+		}
 	}
 
 	/**
@@ -428,7 +455,7 @@ class Decompiler {
 				writes(op.il).forEach(name => used.add(name));
 			}));
 		}
-		const lowering = new Lowering(this.printer, context, new Set(Array.from(system).filter(name => used.has(name))));
+		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))));
 		this.blocks.forEach(b => lowering.block(b));
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
