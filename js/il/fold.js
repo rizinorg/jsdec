@@ -119,6 +119,9 @@ function combine(n) {
 	return mapped || combineCompare(n);
 }
 
+// c and !c
+const isOpposite = (a, b) => (!!a && a.op === 'inv' && equal(a.x, b)) || (!!b && b.op === 'inv' && equal(b.x, a));
+
 // msb (x) => x <s 0, x == 0 (is_zero), when the width of x is known.
 function asCompare(e) {
 	if (!e) {
@@ -308,6 +311,10 @@ function possibleBits(e) {
 			return zeros && isConst(e.y) && e.y.value < BigInt(bits) ? (inner(e.x) << e.y.value) & all : all;
 		case 'shiftr':
 			return zeros && isConst(e.y) ? inner(e.x) >> e.y.value : all;
+		case 'div':
+		case 'mod':
+			// not larger than the dividend (the division by zero is undefined in C)
+			return mask(inner(e.x).toString(2).length);
 		default:
 			return all;
 	}
@@ -490,6 +497,54 @@ function narrowDivision(n) {
 	return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: { op: x.op, x: side(x.x), y: side(x.y) } });
 }
 
+/**
+ * The signed values which an expression can have, when they are less than the ones of its
+ * type: { min, max } or null.
+ */
+function signedRange(e) {
+	if (isConst(e)) {
+		const value = signed(e.value, e.bits);
+		return { min: value, max: value };
+	} else if (isZeroExtension(e)) {
+		return { min: 0n, max: mask(deepWidth(e.x)) };
+	} else if (isSignExtension(e)) {
+		const max = mask(deepWidth(e.x) - 1);
+		return { min: -max - 1n, max };
+	} else if (e.op === 'sdiv' && isSignExtension(e.x)) {
+		// the only quotient which does not fit (INT_MIN / -1) is undefined in C, as for narrowDivision
+		return signedRange(e.x);
+	} else if (e.op === 'smod') {
+		// not larger than the dividend, with the same sign
+		const x = signedRange(e.x);
+		return x && { min: x.min < 0n ? x.min : 0n, max: x.max > 0n ? x.max : 0n };
+	}
+	return null;
+}
+
+/**
+ * Comparison with a constant which is outside the values that the other side can have, i.e.
+ * the limit of a division which cannot be reached: returns its constant result, or null.
+ */
+function compareRange(n) {
+	const { x, y } = n;
+	if (n.op === 'eq' || isConst(x) === isConst(y)) {
+		return null;
+	}
+	const unsignedRange = e => {
+		const max = isConst(e) ? e.value : possibleBits(e);
+		return max === null ? null : { min: isConst(e) ? max : 0n, max };
+	};
+	const isSigned = n.op === 'sle' || n.op === 'slt';
+	const [a, b] = [x, y].map(isSigned ? signedRange : unsignedRange);
+	if (!a || !b) {
+		return null;
+	}
+	if (n.op === 'ule' || n.op === 'sle') {
+		return a.max <= b.min ? bool(true) : a.min > b.max ? bool(false) : null;
+	}
+	return a.max < b.min ? bool(true) : a.min >= b.max ? bool(false) : null;
+}
+
 // comparisons of zero extended values: they are never negative.
 const UNSIGNED = { eq: 'eq', ule: 'ule', ult: 'ult', sle: 'ule', slt: 'ult' };
 
@@ -581,6 +636,9 @@ function pure(e) {
 		// the constants are on the right
 		[n.x, n.y] = [n.y, n.x];
 	}
+	if (n.op === 'eq' && isConst(n.x) && n.y && !isConst(n.y)) {
+		[n.x, n.y] = [n.y, n.x];
+	}
 	if ((n.op === 'shiftl' || n.op === 'shiftr') && n.y && n.y.op === 'cast') {
 		// the type of the shift amount does not matter, when the cast does not change it.
 		const amount = possibleBits(n.y.x);
@@ -624,8 +682,8 @@ function pure(e) {
 		}
 	}
 	const zero = e => isConst(e) && e.value === 0n;
-	if (zero(y) && ZERO_IDENTITY.has(n.op) && !(n.fill && n.fill.op !== 'b0' && n.op.startsWith('shift'))) {
-		// x + 0 => x
+	if (zero(y) && ZERO_IDENTITY.has(n.op)) {
+		// x + 0 => x, x >> 0 => x
 		return x;
 	}
 	if ((n.op === 'add' || n.op === 'logor' || n.op === 'logxor') && zero(x)) {
@@ -666,6 +724,10 @@ function pure(e) {
 		// (uint64_t)(uint32_t)x => (uint64_t)x, when x is smaller than both
 		return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x });
 	}
+	if (n.op === 'cast' && n.fill && n.fill.op === 'msb' && isSignExtension(x) && x.bits < n.bits && equal(n.fill.x, x.x)) {
+		// (int64_t)(int32_t)x => (int64_t)x, when x is smaller than both; the sign is already the one of x
+		return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x });
+	}
 	if (n.op === 'cast' && x && x.op === 'cast' && x.bits >= n.bits) {
 		// (uint32_t)(uint64_t)y => (uint32_t)y
 		// when y is smaller than both, it is extended as by the inner cast.
@@ -693,6 +755,26 @@ function pure(e) {
 		if (narrowed) {
 			return narrowed;
 		}
+		const result = compareRange(n);
+		if (result) {
+			return result;
+		}
+		if (n.op === 'ule' && zero(y)) {
+			// x <= 0 => x == 0
+			return pure({ op: 'eq', x, y });
+		} else if (n.op === 'ult' && zero(x)) {
+			// 0 < x => x != 0
+			return pure({ op: 'inv', x: { op: 'eq', x: y, y: x } });
+		} else if (n.op === 'ule' && isConst(x) && possibleBits(y) === x.value) {
+			// (x & 0xc0) >= 0xc0 => (x & 0xc0) == 0xc0
+			return pure({ op: 'eq', x: y, y: x });
+		} else if (n.op === 'ult' && isConst(y) && possibleBits(x) === y.value) {
+			return pure({ op: 'inv', x: { op: 'eq', x, y } });
+		}
+	}
+	if (n.op === 'msb' && isZeroExtension(x)) {
+		// never negative
+		return bool(false);
 	}
 	if ((n.op === 'is_zero' || n.op === 'msb') && isSignExtension(x) && deepWidth(x.x) >= 8 && (deepWidth(x.x) >= 32 || x.x.op === 'cast' || PROMOTABLE.has(x.x.op))) {
 		// the extension changes neither the sign nor if it is zero
@@ -745,6 +827,8 @@ function pure(e) {
 			const combined = combine(n);
 			if (combined) {
 				return pure(combined);
+			} else if (isOpposite(x, y)) {
+				return bool(false);
 			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
@@ -756,6 +840,8 @@ function pure(e) {
 			const combined = combine(n);
 			if (combined) {
 				return pure(combined);
+			} else if (isOpposite(x, y)) {
+				return bool(true);
 			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];

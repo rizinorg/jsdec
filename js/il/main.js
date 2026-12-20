@@ -123,6 +123,8 @@ class Block {
 		this.slots = [];
 		// jump table with a bounds check: { cond, dst }
 		this.switchGuard = null;
+		// effects executed only when the block goes to one of its successors (see splitEdges)
+		this.edges = { jump: [], fail: [] };
 		if (rules.packets) {
 			this.splitPackets();
 		}
@@ -310,6 +312,8 @@ class Block {
 			const found = match(end.cond, target(end.t), target(end.f));
 			if (found) {
 				list.pop();
+				const [jump, fail] = found.negated ? [end.f, end.t] : [end.t, end.f];
+				this.edges = { jump: Block.edgeEffects(jump), fail: Block.edgeEffects(fail) };
 			}
 			return found;
 		}
@@ -333,6 +337,31 @@ class Block {
 			}
 		}
 		return found;
+	}
+
+	/**
+	 * The effects of one side of a branch, without its jump: the instruction in an annulled
+	 * delay slot is executed only when the branch is taken (or not taken).
+	 */
+	static edgeEffects(side) {
+		const list = flatten(side).filter(e => e.op !== 'jmp' && !isNop(e));
+		// the variables of the instruction do not live after it
+		return list.some(e => e.op !== 'set' || !e.local) ? list : [];
+	}
+
+	/**
+	 * The effects of the edges become blocks between this one and its successors, where
+	 * unused returns an address which is not used by a block. Returns the new blocks.
+	 */
+	splitEdges(unused) {
+		const last = this.ops[this.ops.length - 1];
+		return ['jump', 'fail'].filter(k => this.edges[k].length).map(k => {
+			const address = unused();
+			const ops = [Object.assign({}, last, { il: { op: 'seq', list: this.edges[k] }, call: false, ret: false, delay: 0 })];
+			const block = Object.assign(Object.create(Block.prototype), this, EMPTY_BLOCK, { address, ops, cases: [], slots: [], edges: { jump: [], fail: [] }, jump: this[k] });
+			this[k] = address;
+			return block;
+		});
 	}
 
 	/**
@@ -455,6 +484,7 @@ class Decompiler {
 			}
 		}));
 		this.blocks.forEach(b => this.skipDelaySlotBlock(b, preds));
+		this.splitEdges();
 		this.splitExits();
 		// structurer node of the condition of a conditional block with statements
 		this.condNodes = new Map();
@@ -571,6 +601,29 @@ class Decompiler {
 		}
 	}
 
+	// any address which is not used by a block (within the last instruction of the block).
+	unusedAddress(block) {
+		let address = block.ops.length ? block.ops[block.ops.length - 1].offset + 1n : 0n;
+		while (this.blocks.has(address)) {
+			address++;
+		}
+		return address;
+	}
+
+	// the effects executed only when a branch is taken (or not taken) get their own block.
+	splitEdges() {
+		const claimed = new Set();
+		const unused = b => {
+			let address = this.unusedAddress(b);
+			while (claimed.has(address)) {
+				address++;
+			}
+			claimed.add(address);
+			return address;
+		};
+		Array.from(this.blocks.values()).flatMap(b => b.splitEdges(() => unused(b))).forEach(b => this.blocks.set(b.address, b));
+	}
+
 	// conditional returns and tail calls get their own block.
 	splitExits() {
 		const blocks = Array.from(this.blocks.values());
@@ -582,11 +635,7 @@ class Decompiler {
 			}
 		}
 		blocks.forEach(b => {
-			// any address which is not used by a block (within the last instruction).
-			let address = b.ops.length ? b.ops[b.ops.length - 1].offset + 1n : 0n;
-			while (this.blocks.has(address)) {
-				address++;
-			}
+			const address = this.unusedAddress(b);
 			const exit = b.splitExit(address);
 			if (exit) {
 				this.blocks.set(address, exit);
