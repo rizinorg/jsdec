@@ -132,6 +132,7 @@ const HELPERS = {
 	reads: il => reads(il),
 	contains,
 	flatten,
+	bind: Fold.bind,
 	msb: node('msb'),
 	inv: node('inv'),
 	and: node('and'),

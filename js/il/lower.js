@@ -435,7 +435,7 @@ export default class Lowering {
 					this.printer.locals.set(e.name, bits);
 				}
 				// a local variable lives only within the instruction (setl).
-				this.push({ kind: 'assign', name: e.name, x, bits, local: !!e.local });
+				this.push({ kind: 'assign', name: e.name, x, bits, local: !!e.local, copy: !!e.copy });
 				if (!e.copy || this.defined.has(e.x.name)) {
 					this.defined.add(e.name);
 				}

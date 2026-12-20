@@ -58,6 +58,17 @@ export default function statusBits(h, status, flags, width = 32) {
 		} else if (Array.isArray(e)) {
 			return e.map(read);
 		}
+		if (e.op === 'let' && isStatus(e.x)) {
+			// a copy of the register
+			return read(h.bind(e.body, e.name, e.x));
+		}
+		if (e.op === 'lsb' && h.reads(e.x).includes(status)) {
+			// lsb (status >> n)
+			const bit = bitOf(e.x, 0n);
+			if (bit && (bit.value !== undefined || isFlag(bit))) {
+				return condition(bit);
+			}
+		}
 		const test = h.match(NOT_ZERO, e);
 		const tested = test && flagOf(test.x);
 		if (tested) {
@@ -100,6 +111,8 @@ export default function statusBits(h, status, flags, width = 32) {
 		switch (e.op) {
 			case 'bitv':
 				return { value: (e.value >> n) & 1n };
+			case 'lognot':
+				return e.x.op === 'bitv' ? { value: ((e.x.value >> n) & 1n) ^ 1n } : null;
 			case 'cast':
 				if (n >= BigInt(e.bits)) {
 					return { value: 0n };
@@ -129,7 +142,10 @@ export default function statusBits(h, status, flags, width = 32) {
 			case 'ite': {
 				const x = bitOf(e.x, n);
 				const y = bitOf(e.y, n);
-				if (!x || !y || x.value === undefined || y.value === undefined) {
+				if (x && y && x.bit !== undefined && x.bit === y.bit) {
+					// not changed by both
+					return x;
+				} else if (!x || !y || x.value === undefined || y.value === undefined) {
 					return null;
 				} else if (x.value === y.value) {
 					return x;

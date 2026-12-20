@@ -764,6 +764,10 @@ function pure(e) {
 			return n;
 		}
 		case 'xor': {
+			if (equal(asCompare(x), asCompare(y))) {
+				// c != c
+				return bool(false);
+			}
 			const other = cancel(n);
 			if (other) {
 				return other;
@@ -889,4 +893,4 @@ function effect(e) {
 	return n;
 }
 
-export default { pure, effect, equal, fitsIn, isSignExtension, isZeroExtension, setMemory };
+export default { pure, effect, bind, equal, fitsIn, isSignExtension, isZeroExtension, setMemory };

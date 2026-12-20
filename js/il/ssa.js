@@ -297,6 +297,7 @@ export default class SSA {
 	run() {
 		const hasLive = this.addLive();
 		this.construct();
+		this.dropUnsetReturns();
 		if (hasLive) {
 			this.keepHiddenWrites();
 		}
@@ -319,36 +320,39 @@ export default class SSA {
 		this.blocks.forEach(b => {
 			b.stmts = b.stmts.filter(s => s.kind !== 'live');
 		});
-		if (this.dropEntryReturns()) {
-			this.deadCode();
-		}
 		this.used = this.uses();
 	}
 
 	/**
-	 * When the type of the function is unknown, a return register which still has the value
-	 * it had at the start of the function is not a result. Returns true when something changed.
+	 * When the type of the function is unknown, a return register which is never written is not
+	 * a result (an argument which is moved there is one). The copies between the names that a
+	 * register has in two windows are not writes (see effect in arch.js).
 	 */
-	dropEntryReturns() {
+	dropUnsetReturns() {
 		if (!this.returnsUnknown) {
-			return false;
+			return;
 		}
-		let changed = false;
+		const isUnset = (x, seen) => {
+			if (!isVar(x) || this.isEntryValue(x)) {
+				return isVar(x);
+			}
+			const k = key(x.name, x.ver);
+			if (seen.has(k)) {
+				// a loop: the other values decide
+				return true;
+			}
+			seen.add(k);
+			const def = this.defs.get(k);
+			if (def && def.kind === 'phi') {
+				return Array.from(def.args.values()).every(arg => isUnset(arg, seen));
+			}
+			return !!def && def.kind === 'assign' && !!def.copy && isUnset(def.x, seen);
+		};
 		this.blocks.forEach(b => {
-			if (!b.term || b.term.kind !== 'return') {
-				return;
-			}
-			let x = b.term.x;
-			for (let i = 0; i < 16 && isVar(x) && !this.isEntryValue(x); i++) {
-				const def = this.defs.get(key(x.name, x.ver));
-				x = def && def.kind === 'assign' ? def.x : null;
-			}
-			if (x && isVar(x) && this.isEntryValue(x)) {
+			if (b.term && b.term.kind === 'return' && b.term.x && isUnset(b.term.x, new Set())) {
 				b.term.x = null;
-				changed = true;
 			}
 		});
-		return changed;
 	}
 
 	/**
