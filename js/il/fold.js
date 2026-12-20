@@ -6,8 +6,15 @@
  * rebuilt, the input is never modified.
  */
 
+const masks = new Map();
+
 function mask(bits) {
-	return (1n << BigInt(bits)) - 1n;
+	let value = masks.get(bits);
+	if (value === undefined) {
+		value = (1n << BigInt(bits)) - 1n;
+		masks.set(bits, value);
+	}
+	return value;
 }
 
 function bitv(value, bits) {
@@ -40,7 +47,7 @@ function width(e) {
 }
 
 // operations with the width of their first operand
-const SAME_WIDTH = ['add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot'];
+const SAME_WIDTH = new Set(['add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot']);
 
 // as width(), but also looks into the operations.
 function deepWidth(e) {
@@ -51,7 +58,7 @@ function deepWidth(e) {
 	} else if (BOOLEAN_OPS.has(e.op)) {
 		return 1;
 	}
-	return SAME_WIDTH.includes(e.op) ? deepWidth(e.x) : width(e);
+	return SAME_WIDTH.has(e.op) ? deepWidth(e.x) : width(e);
 }
 
 // structural equality of two expressions.
@@ -307,7 +314,7 @@ function possibleBits(e) {
 const isZeroExtension = e => !!e && e.op === 'cast' && (!e.fill || e.fill.op === 'b0') && deepWidth(e.x) >= 8 && deepWidth(e.x) < e.bits;
 
 // operations which C evaluates without changing the value, also when the operands are promoted to int.
-const PROMOTABLE = ['var', 'load', 'loadw', 'logand', 'logor', 'logxor'];
+const PROMOTABLE = new Set(['var', 'load', 'loadw', 'logand', 'logor', 'logxor']);
 
 /**
  * x & c: drops the operands of x which do not set any bit of c (i.e. half of a
@@ -346,12 +353,41 @@ const isNarrowable = (e, ops) => isConst(e) || (!!e && (e.op === 'cast' || (ops.
 
 function narrow(n) {
 	const x = n.x;
+	if (x && ['div', 'mod', 'sdiv', 'smod'].includes(x.op) && n.bits >= 32 && deepWidth(x) > n.bits) {
+		return narrowDivision(n);
+	}
 	const ops = n.bits >= 32 ? ['logand', 'logor', 'logxor', 'add', 'sub', 'mul'] : ['logand', 'logor', 'logxor'];
 	if (n.bits < 8 || !x || !ops.includes(x.op) || !isNarrowable(x, ops) || !(deepWidth(x) > n.bits)) {
 		return null;
 	}
 	const side = e => pure({ op: 'cast', bits: n.bits, fill: { op: 'b0' }, x: e });
 	return pure({ op: x.op, x: side(x.x), y: side(x.y) });
+}
+
+// signed extension of a value: cast (msb (x), x)
+const isSignExtension = e => !!e && e.op === 'cast' && !!e.fill && e.fill.op === 'msb' && equal(e.fill.x, e.x) && deepWidth(e.x) < e.bits;
+
+/**
+ * (uint32_t)((uint64_t)a / (uint64_t)b) => a / b, when the operands are extended
+ * from the size of the result (or smaller); the same for the signed operations,
+ * where the only quotient which does not fit (INT_MIN / -1) is undefined in C.
+ */
+function narrowDivision(n) {
+	const x = n.x;
+	const isSigned = x.op === 'sdiv' || x.op === 'smod';
+	const fits = (e, bits) => {
+		if (isConst(e)) {
+			return isSigned ? signed(e.value, e.bits) === signed(e.value & mask(bits), bits) : e.value <= mask(bits);
+		}
+		return (isSigned ? isSignExtension(e) : isZeroExtension(e)) && deepWidth(e.x) <= bits;
+	};
+	// the smallest type which holds the operands
+	const bits = [32, 64].find(w => w >= n.bits && w < deepWidth(x) && fits(x.x, w) && fits(x.y, w));
+	if (!bits) {
+		return null;
+	}
+	const side = e => pure({ op: 'cast', bits, fill: e.fill || { op: 'b0' }, x: isConst(e) ? e : e.x });
+	return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: { op: x.op, x: side(x.x), y: side(x.y) } });
 }
 
 // reader of the constant memory: (address, bits) => BigInt or null
@@ -362,9 +398,12 @@ function setMemory(reader) {
 }
 
 // operations on bitvectors
-const BITVECTOR_OPS = ['append', 'cast', 'add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot'];
+const BITVECTOR_OPS = new Set(['append', 'cast', 'add', 'sub', 'mul', 'div', 'sdiv', 'mod', 'smod', 'logand', 'logor', 'logxor', 'shiftl', 'shiftr', 'neg', 'lognot']);
 
-const COMMUTATIVE = ['add', 'mul', 'logand', 'logor', 'logxor'];
+const COMMUTATIVE = new Set(['add', 'mul', 'logand', 'logor', 'logxor']);
+
+// operations where x op 0 is x
+const ZERO_IDENTITY = new Set(['add', 'sub', 'logor', 'logxor', 'shiftl', 'shiftr']);
 
 const PURE_KEYS = ['x', 'y', 'z', 'cond', 'fill', 'key', 'body', 'rmode'];
 const EFFECT_KEYS = ['t', 'f', 'data', 'ctrl'];
@@ -376,27 +415,34 @@ function pure(e) {
 	if (!e || typeof e !== 'object') {
 		return e;
 	}
+	if (e.op === 'bitv' || e.op === 'b0' || e.op === 'b1') {
+		return e;
+	}
 	const n = Object.assign({}, e);
+	if (n.op === 'var') {
+		return n;
+	}
 	if (n.op === 'let' && !n.typed) {
 		// the variable gets the width of its value, so the body can be folded.
 		const bits = deepWidth(n.x);
 		n.typed = true;
 		n.body = bits ? bind(n.body, n.name, { op: 'var', kind: 'let', name: n.name, bits }) : n.body;
 	}
-	PURE_KEYS.forEach(k => {
+	for (const k of PURE_KEYS) {
 		if (n[k] && typeof n[k] === 'object') {
 			n[k] = pure(n[k]);
 		}
-	});
-	if (BITVECTOR_OPS.includes(n.op)) {
-		// a boolean constant used as a bitvector (i.e. c ? 1 : 0 folded to c) is a 1 bit constant.
-		['x', 'y'].forEach(k => {
-			if (n[k] && (n[k].op === 'b0' || n[k].op === 'b1')) {
-				n[k] = bitv(n[k].op === 'b1' ? 1n : 0n, 1);
-			}
-		});
 	}
-	if (COMMUTATIVE.includes(n.op) && isConst(n.x) && n.y && !isConst(n.y)) {
+	if (BITVECTOR_OPS.has(n.op)) {
+		// a boolean constant used as a bitvector (i.e. c ? 1 : 0 folded to c) is a 1 bit constant.
+		if (isBool(n.x)) {
+			n.x = bitv(n.x.op === 'b1' ? 1n : 0n, 1);
+		}
+		if (isBool(n.y)) {
+			n.y = bitv(n.y.op === 'b1' ? 1n : 0n, 1);
+		}
+	}
+	if (COMMUTATIVE.has(n.op) && isConst(n.x) && n.y && !isConst(n.y)) {
 		// the constants are on the right
 		[n.x, n.y] = [n.y, n.x];
 	}
@@ -414,6 +460,14 @@ function pure(e) {
 	}
 	if (n.op === 'append' && isConst(x) && isConst(y)) {
 		return bitv((x.value << BigInt(y.bits)) | y.value, x.bits + y.bits);
+	}
+	if (n.op === 'append' && isConst(x) && x.value === 0n && deepWidth(y)) {
+		// APPEND(0, x) => zero extension
+		return pure({ op: 'cast', bits: x.bits + deepWidth(y), fill: { op: 'b0' }, x: y });
+	}
+	if (n.op === 'append' && x && x.op === 'shiftr' && x.fill && x.fill.op === 'msb' && equal(x.x, y) && equal(x.fill.x, y) && isConst(x.y) && x.y.value === BigInt(deepWidth(y) || 0) - 1n) {
+		// APPEND(x >> (bits - 1), x) => sign extension (i.e. cdq)
+		return pure({ op: 'cast', bits: 2 * deepWidth(y), fill: { op: 'msb', x: y }, x: y });
 	}
 	if (n.op === 'append' && x && y && x.op === 'cast' && y.op === 'cast' && x.x && x.x.op === 'shiftr') {
 		// APPEND((k)(v >> k), (k)v) => (2k)v: the high and the low part of the same value;
@@ -435,7 +489,7 @@ function pure(e) {
 		}
 	}
 	const zero = e => isConst(e) && e.value === 0n;
-	if (['add', 'sub', 'logor', 'logxor', 'shiftl', 'shiftr'].includes(n.op) && zero(y) && !(n.fill && n.fill.op !== 'b0' && n.op.startsWith('shift'))) {
+	if (zero(y) && ZERO_IDENTITY.has(n.op) && !(n.fill && n.fill.op !== 'b0' && n.op.startsWith('shift'))) {
 		// x + 0 => x
 		return x;
 	}
@@ -482,7 +536,7 @@ function pure(e) {
 			return narrowed;
 		}
 	}
-	if (['eq', 'ule', 'ult'].includes(n.op) && isConst(y) && isZeroExtension(x) && PROMOTABLE.includes(x.x.op) && y.value <= mask(deepWidth(x.x))) {
+	if ((n.op === 'eq' || n.op === 'ule' || n.op === 'ult') && isConst(y) && isZeroExtension(x) && PROMOTABLE.has(x.x.op) && y.value <= mask(deepWidth(x.x))) {
 		// (uint32_t)x == 1 => x == 1
 		return pure(Object.assign({}, n, { x: x.x, y: bitv(y.value, deepWidth(x.x)) }));
 	}
@@ -490,7 +544,7 @@ function pure(e) {
 		// x + c < x, x + c < c (carry) => x >= -c
 		return pure({ op: 'ule', x: bitv(-x.y.value, x.y.bits), y: x.x });
 	}
-	if (n.op === 'is_zero' && isZeroExtension(x) && PROMOTABLE.includes(x.x.op)) {
+	if (n.op === 'is_zero' && isZeroExtension(x) && PROMOTABLE.has(x.x.op)) {
 		return pure({ op: 'is_zero', x: x.x });
 	}
 	// (a + c1) + c2 => a + (c1 + c2), also with sub.
@@ -611,7 +665,7 @@ function pure(e) {
 			}
 			return n;
 		case 'cast':
-			if (x && width(x) === n.bits) {
+			if (x && (width(x) || (BOOLEAN_OPS.has(x.op) ? 0 : deepWidth(x))) === n.bits) {
 				// same width: the cast does nothing.
 				return x;
 			}

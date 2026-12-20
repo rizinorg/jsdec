@@ -264,7 +264,12 @@ function implicantsToExpr(imps, vars) {
 /* 4. Structuring                                                      */
 /* ------------------------------------------------------------------ */
 
-function buildAst(flowGraph, entry) {
+/*
+ * targets: optional set of block addresses which are the destination of a jump
+ * from outside of the graph (i.e. switch cases); they are never merged into the
+ * condition of another block, where they cannot have a label.
+ */
+function buildAst(flowGraph, entry, targets = new Set()) {
     const cfg = buildCfg(flowGraph, entry);
     const { info } = cfg;
     const { loops, innermost, ipdom, rpo } = analyse(cfg);
@@ -295,7 +300,7 @@ function buildAst(flowGraph, entry) {
             for (const m of nodes) {
                 for (const s of info.get(m).succs) {
                     const si = info.get(s);
-                    if (inSet.has(s) || !si.cond || loops.has(s) || emitted.has(s)) {continue;}
+                    if (inSet.has(s) || !si.cond || loops.has(s) || emitted.has(s) || targets.has(s)) {continue;}
                     if (innermost.get(s) !== loop) {continue;}
                     if (!si.preds.every(p => inSet.has(p))) {continue;}
                     added = s;
@@ -430,13 +435,12 @@ function buildAst(flowGraph, entry) {
     function structureIf(n, next, loopStack) {
         const cur = loopStack[loopStack.length - 1];
         const snap = bestSnapshot(n, innermost.get(n), null);
-        if (!snap) { // e.g. a conditional self-loop: give up gracefully
+        if (!snap) {
+            // a block which jumps to itself within a larger loop: only one exit is left.
             emitted.add(n);
             const i = info.get(n);
-            return {
-                stmt: { type: 'if', entry: n, cond: { type: 'cond', block: n }, then: [{ type: 'goto', target: i.t }], else: [{ type: 'goto', target: i.f }] },
-                after: null,
-            };
+            const then = seq(i.t, i.f, loopStack, false);
+            return { stmt: { type: 'if', entry: n, cond: { type: 'cond', block: n }, then, else: [] }, after: i.f };
         }
         snap.nodes.forEach(x => emitted.add(x));
 

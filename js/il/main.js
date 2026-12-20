@@ -246,6 +246,7 @@ class Block {
 	 * reached when the exit is not taken:
 	 * - jmp (ite (cond, exit, next))
 	 * - branch (cond, { ...; jmp exit }, nop)
+	 * - branch (cond, jmp next, nop), where the exit is the instruction after this one
 	 * Returns { cond, negated, exit, rest } (exit: effects, rest: effects before the branch) or null.
 	 */
 	static conditionalExit(op, next) {
@@ -262,11 +263,16 @@ class Block {
 			sides = [[jmp(end.dst.x)], [jmp(end.dst.y)]];
 		} else if (end && end.op === 'branch') {
 			cond = end.cond;
-			sides = [end.t, end.f].map(e => flatten(e).filter(x => !isNop(x)));
+			const after = op.offset + BigInt(op.size);
+			const fallThrough = after === next ? [] : [jmp({ op: 'bitv', bits: 64, value: after })];
+			sides = [end.t, end.f].map(e => {
+				const list = flatten(e).filter(x => !isNop(x));
+				return list.length ? list : fallThrough;
+			});
 		} else {
 			return null;
 		}
-		const isNext = side => (side.length === 0 ? next === op.offset + BigInt(op.size) : side.length === 1 && jumpsTo(side[0], next));
+		const isNext = side => (side.length === 0 || (side.length === 1 && jumpsTo(side[0], next)));
 		const isExit = side => side.length > 0 && side[side.length - 1].op === 'jmp' && !side.slice(0, -1).some(hasJump);
 		const index = sides.findIndex((side, i) => isExit(side) && !isNext(side) && isNext(sides[1 - i]));
 		return index < 0 ? null : { cond, negated: index === 1, exit: sides[index], rest };
@@ -458,17 +464,21 @@ class Decompiler {
 	}
 
 	/**
-	 * Adds the labels of all the printed blocks and returns the addresses of the
-	 * blocks which are not in the AST but are the destination of a label (i.e.
-	 * switch cases), with the ones they reach.
+	 * Adds the labels used by the statements of all the printed blocks and returns
+	 * the addresses of the blocks which cannot be reached by the structurer, but are
+	 * the destination of a label (i.e. switch cases), with the ones they reach.
 	 */
-	unreached(emitted) {
+	unreached() {
+		const reachable = new Set([this.graph.entry]);
+		for (const a of reachable) {
+			const block = this.blocks.get(a);
+			[block.jump, block.fail].forEach(x => x !== undefined && reachable.add(x));
+		}
 		const found = new Set();
-		this.blocks.forEach((b, a) => emitted.has(a) && this.collectLabels(b));
+		reachable.forEach(a => this.collectLabels(this.blocks.get(a)));
 		// the labels added while iterating are visited too.
-		for (const node of this.labels) {
-			const address = this.blockOf(node);
-			if (emitted.has(address) || found.has(address)) {
+		for (const address of this.labels) {
+			if (reachable.has(address) || found.has(address)) {
 				continue;
 			}
 			found.add(address);
@@ -654,10 +664,9 @@ class Decompiler {
 	}
 
 	decompile() {
-		const ast = Structurer.buildAst(this.flow(), this.graph.entry);
-		const emitted = new Set();
-		collect(ast, this.labels, emitted);
-		const unreached = this.unreached(emitted);
+		const unreached = this.unreached();
+		const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels);
+		collect(ast, this.labels);
 		const hooks = {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
@@ -694,31 +703,17 @@ class Decompiler {
 	}
 }
 
-function collect(stmts, labels, emitted) {
+// labels used by the goto of the AST.
+function collect(stmts, labels) {
 	for (const s of stmts) {
 		if (s.type === 'goto') {
 			labels.add(s.target);
-		} else if (s.type === 'block') {
-			emitted.add(s.name);
 		}
-		collectExpr(s.cond, emitted);
 		for (const key of ['then', 'else', 'body']) {
 			if (s[key]) {
-				collect(s[key], labels, emitted);
+				collect(s[key], labels);
 			}
 		}
-	}
-}
-
-function collectExpr(e, emitted) {
-	if (!e) {
-		return;
-	} else if (e.type === 'cond') {
-		emitted.add(e.block);
-	} else if (e.arg) {
-		collectExpr(e.arg, emitted);
-	} else if (e.args) {
-		e.args.forEach(x => collectExpr(x, emitted));
 	}
 }
 

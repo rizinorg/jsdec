@@ -533,6 +533,19 @@ export default class SSA {
 		this.frontier = new Map(this.rpo.map(a => [a, new Set()]));
 		for (const a of this.rpo) {
 			const preds = this.preds.get(a);
+			if (a === this.entry) {
+				// a loop to the entry block: it is also reached by the caller, so every
+				// dominator of its predecessors (the entry included) has it in its frontier.
+				for (const p of preds) {
+					for (let r = p; ; r = idom.get(r)) {
+						this.frontier.get(r).add(a);
+						if (r === a) {
+							break;
+						}
+					}
+				}
+				continue;
+			}
 			if (preds.length < 2) {
 				continue;
 			}
@@ -575,7 +588,9 @@ export default class SSA {
 						continue;
 					}
 					placed.add(y);
-					this.blocks.get(y).phis.push({ kind: 'phi', name, args: new Map(), vers: {} });
+					// the entry block gets also the value set by the caller (version 0).
+					const args = y === this.entry ? [[null, { op: 'var', name, kind: 'global', ver: 0 }]] : [];
+					this.blocks.get(y).phis.push({ kind: 'phi', name, args: new Map(args), vers: {} });
 					if (!defined.has(y)) {
 						work.push(y);
 					}

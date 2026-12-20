@@ -60,8 +60,25 @@ export default function x86(h) {
 	}
 
 	const isNop = e => e.op === 'nop' || e.op === 'empty';
-	const DIVISOR_IS_ZERO = { op: 'is_zero', x: { op: 'var', name: '_src' } };
-	const QUOTIENT_FITS = { op: 'eq', y: { op: 'var', name: '_quotient' } };
+	const variable = name => ({ op: 'var', name });
+	const DIVISOR_IS_ZERO = { op: 'is_zero', x: variable('_src') };
+	const QUOTIENT_FITS = { op: 'eq', y: variable('_quotient') };
+
+	const REMAINDER = { op: 'sub', x: variable('_dividend'), y: { op: 'mul', x: variable('_quotient'), y: variable('_src') } };
+
+	// idiv: _dividend - _quotient * _src => _dividend % _src (with the sign of the dividend, as in C)
+	function remainder(e) {
+		if (!e || typeof e !== 'object') {
+			return e;
+		} else if (h.match(REMAINDER, e)) {
+			return { op: 'smod', x: e.x, y: e.y.y };
+		}
+		const n = {};
+		Object.keys(e).forEach(k => {
+			n[k] = remainder(e[k]);
+		});
+		return n;
+	}
 
 	// div/idiv: the CPU raises #DE when the divisor is zero or when the quotient does not
 	// fit, so the instructions after it are executed only when the registers are set.
@@ -77,12 +94,14 @@ export default function x86(h) {
 			return division(e.f);
 		} else if (e.op === 'branch' && isNop(e.f) && h.match(QUOTIENT_FITS, e.cond)) {
 			return division(e.t);
+		} else if (e.op === 'set') {
+			return Object.assign({}, e, { x: remainder(e.x) });
 		}
 		return e;
 	}
 
 	return {
-		effect: division,
+		effect: il => (il.op === 'seq' && il.list.length && il.list[0].op === 'set' && il.list[0].name === '_src' ? division(il) : il),
 		// flat memory model: the segment bases are zero (fs and gs are used for TLS, so they are kept);
 		// the real mode (16 bits) uses the segments.
 		variable: (n, bits) => (bits >= 32 && SEGMENTS.includes(n.name) ? h.bitv(0n, 16) : null),
