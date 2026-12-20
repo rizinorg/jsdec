@@ -197,6 +197,9 @@ function rewrite(e, fn) {
 	return n;
 }
 
+// marks the names of the variables whose value does not exist anymore (see apply).
+const OVERWRITTEN = '@';
+
 export default class ArchRules {
 	/**
 	 * @param {string} arch - asm.arch
@@ -257,6 +260,18 @@ export default class ArchRules {
 		}
 		// values of the variables set by the instruction, in order.
 		const env = new Map();
+		// after r3 = r3 - 1 the r3 of the value is the old one: it is renamed, so the
+		// values can still be compared, but a replacement which reads it is rejected.
+		let writesCount = 0;
+		const overwrite = (name, value) => {
+			const old = { op: 'var', name: name + OVERWRITTEN + writesCount++ };
+			const rename = x => rewrite(x, n => (n.name === name ? Object.assign({}, n, old) : null));
+			env.delete(name);
+			env.forEach((x, key) => env.set(key, rename(x)));
+			if (value) {
+				env.set(name, rename(value));
+			}
+		};
 		const follow = e => {
 			for (let i = 0; e && e.op === 'var' && env.has(e.name) && i < 16; i++) {
 				e = env.get(e.name);
@@ -266,12 +281,12 @@ export default class ArchRules {
 		const list = (il.op === 'seq' ? il.list : [il]).map(e => {
 			if (e.op !== 'set') {
 				// a nested set is not tracked.
-				writes(e).forEach(name => env.delete(name));
+				writes(e).forEach(name => overwrite(name));
 				return e;
 			}
 			const x = set(e, follow, this.bits);
-			env.set(e.name, e.x);
-			return x ? Object.assign({}, e, { x }) : e;
+			overwrite(e.name, e.x);
+			return x && !reads(x).some(name => name.includes(OVERWRITTEN)) ? Object.assign({}, e, { x }) : e;
 		});
 		return list.length === 1 ? list[0] : { op: 'seq', list };
 	}
