@@ -224,6 +224,8 @@ const BOOLEAN_OPS = new Set(['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle',
 const isValue = e => isConst(e) || isBool(e);
 // a constant or an ite tree of constants.
 const isValueTree = e => isValue(e) || (e && e.op === 'ite' && isValueTree(e.x) && isValueTree(e.y));
+// operations which always return a boolean (both sides of an ite can be bitvectors).
+const isCondition = e => !!e && e.op !== 'ite' && BOOLEAN_OPS.has(e.op);
 const UNARY = ['inv', 'neg', 'lognot', 'is_zero', 'msb', 'lsb', 'cast'];
 
 /**
@@ -322,6 +324,9 @@ const PROMOTABLE = new Set(['var', 'load', 'loadw', 'logand', 'logor', 'logxor']
  */
 function maskValue(n) {
 	const { x, y } = n;
+	if (y.value === 0n) {
+		return bitv(0n, y.bits);
+	}
 	if (x.op === 'logand' && isConst(x.y) && x.y.bits === y.bits) {
 		return pure({ op: 'logand', x: x.x, y: bitv(x.y.value & y.value, y.bits) });
 	}
@@ -355,6 +360,15 @@ function narrow(n) {
 	const x = n.x;
 	if (x && ['div', 'mod', 'sdiv', 'smod'].includes(x.op) && n.bits >= 32 && deepWidth(x) > n.bits) {
 		return narrowDivision(n);
+	}
+	if (x && (x.op === 'logor' || x.op === 'logxor') && deepWidth(x) > n.bits) {
+		// (uint8_t)((a & 0xffffff00) | b) => (uint8_t)b: a write to the lower part of a register
+		for (const [drop, keep] of [[x.x, x.y], [x.y, x.x]]) {
+			const bits = possibleBits(drop);
+			if (bits !== null && (bits & mask(n.bits)) === 0n) {
+				return pure({ op: 'cast', bits: n.bits, fill: { op: 'b0' }, x: keep });
+			}
+		}
 	}
 	const ops = n.bits >= 32 ? ['logand', 'logor', 'logxor', 'add', 'sub', 'mul'] : ['logand', 'logor', 'logxor'];
 	if (n.bits < 8 || !x || !ops.includes(x.op) || !isNarrowable(x, ops) || !(deepWidth(x) > n.bits)) {
@@ -536,6 +550,13 @@ function pure(e) {
 	}
 	if (n.op === 'logand' && isConst(y) && y.value === mask(y.bits)) {
 		return x;
+	}
+	if (n.op === 'eq' && (isCondition(x) || isCondition(y))) {
+		// two conditions (i.e. flags) are equal: !(x ^ y), kept only when it is simpler
+		const differ = pure({ op: 'xor', x, y });
+		if (differ.op !== 'xor') {
+			return pure({ op: 'inv', x: differ });
+		}
 	}
 	if (n.op === 'eq' && zero(y) && x && x.op === 'sub') {
 		// a - b == 0 => a == b

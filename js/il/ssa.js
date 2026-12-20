@@ -147,6 +147,37 @@ function loads(e, out = []) {
 	return out;
 }
 
+// true when the effect can leave the instruction.
+function hasJump(e) {
+	return !!e && typeof e === 'object' && (e.op === 'jmp' || Object.keys(e).some(k => k !== 'op' && hasJump(e[k])));
+}
+
+const isNop = e => !e || e.op === 'nop' || e.op === 'empty';
+
+// the effect without the writes of the variables.
+function withoutSets(e, names) {
+	if (isNop(e)) {
+		return { op: 'nop' };
+	}
+	switch (e.op) {
+		case 'set':
+			return names.has(e.name) ? { op: 'nop' } : e;
+		case 'seq': {
+			const list = e.list.map(x => withoutSets(x, names)).filter(x => !isNop(x));
+			return list.length > 1 ? { op: 'seq', list } : list[0] || { op: 'nop' };
+		}
+		case 'branch': {
+			const t = withoutSets(e.t, names);
+			const f = withoutSets(e.f, names);
+			return isNop(t) && isNop(f) ? { op: 'nop' } : Object.assign({}, e, { t, f });
+		}
+		case 'repeat':
+			return Object.assign({}, e, { body: withoutSets(e.body, names) });
+		default:
+			return e;
+	}
+}
+
 // address as { base, offset }: base is null for constant addresses.
 function decompose(key) {
 	if (key && key.op === 'bitv') {
@@ -403,10 +434,8 @@ export default class SSA {
 					if (s.kind !== 'store') {
 						continue;
 					}
-					const d = decompose(s.key);
-					const delta = d.offset - sp.offset;
-					const sameBase = (!d.base && !sp.base) || (d.base && sp.base && Fold.equal(d.base, sp.base));
-					if (!sameBase || delta < 0n || delta % slot !== 0n) {
+					const delta = decompose(s.key).offset - sp.offset;
+					if (!this.isRelativeTo(s.key, sp) || delta < 0n || delta % slot !== 0n) {
 						continue;
 					}
 					const index = Number(delta / slot);
@@ -426,7 +455,10 @@ export default class SSA {
 				const removed = [];
 				for (let index = 0; index < count; index++) {
 					const k = found.get(index);
-					if (k === undefined || !this.safe(stmts, k, c, stmts[k].value)) {
+					// the other arguments are on the top of the stack, where only the callee reads them.
+					const others = new Set([...found].filter(([i]) => i < count).map(([, n]) => stmts[n]));
+					const isOther = s => others.has(s) && !this.clobbersMemory(s, loads(stmts[k].value).filter(l => this.isRelativeTo(l.key, sp)));
+					if (k === undefined || !this.safe(stmts, k, c, stmts[k].value, isOther)) {
 						break;
 					}
 					args.push(stmts[k].value);
@@ -440,6 +472,12 @@ export default class SSA {
 			}
 		}
 		return changed;
+	}
+
+	// true when the address is an offset from the base of another one (see decompose).
+	isRelativeTo(address, { base }) {
+		const d = decompose(address);
+		return (!d.base && !base) || (!!d.base && !!base && Fold.equal(d.base, base));
 	}
 
 	/**
@@ -686,6 +724,8 @@ export default class SSA {
 	deadCode() {
 		const alive = new Set();
 		const work = [];
+		// versions of the variables which are read
+		const needed = new Set();
 		const mark = s => {
 			if (!alive.has(s)) {
 				alive.add(s);
@@ -702,7 +742,9 @@ export default class SSA {
 		while (work.length) {
 			const s = work.pop();
 			const used = node => {
-				const def = this.defs.get(key(node.name, node.ver));
+				const k = key(node.name, node.ver);
+				const def = this.defs.get(k);
+				needed.add(k);
 				if (def) {
 					mark(def);
 				}
@@ -715,6 +757,7 @@ export default class SSA {
 				(s.hidden || []).forEach(node => {
 					const def = this.defs.get(key(node.name, node.ver));
 					if (def && (def.kind !== 'assign' || mayBeAddress(def.x))) {
+						needed.add(key(node.name, node.ver));
 						mark(def);
 					}
 				});
@@ -727,6 +770,39 @@ export default class SSA {
 			block.phis = block.phis.filter(p => alive.has(p));
 			block.stmts = block.stmts.filter(s => alive.has(s));
 		}
+		if (this.deadEffects(needed)) {
+			// the values read only by the removed ones are unused too.
+			this.deadCode();
+		}
+	}
+
+	/**
+	 * Removes from the effects which are printed as they are (i.e. a branch within an
+	 * instruction) the variables which are not read; returns true when something changed.
+	 */
+	deadEffects(needed) {
+		let changed = false;
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			block.stmts = block.stmts.filter(s => {
+				if (s.kind !== 'effect' || !s.il || !s.vers || hasJump(s.il)) {
+					return true;
+				}
+				const read = reads(s.il);
+				const dead = new Set(s.defs.filter(name => !needed.has(key(name, s.vers[name])) && !read.has(name) && !s.kept.includes(name)));
+				if (!dead.size) {
+					return true;
+				}
+				changed = true;
+				s.il = withoutSets(s.il, dead);
+				s.defs = s.defs.filter(name => !dead.has(name));
+				const left = reads(s.il);
+				// a conditional write keeps the old value: the written variables are used too.
+				s.uses = s.uses.filter(node => left.has(node.name) || s.defs.includes(node.name));
+				return s.il.op !== 'nop';
+			});
+		}
+		return changed;
 	}
 
 	/**
@@ -991,12 +1067,12 @@ export default class SSA {
 	 * True when the expression computed at i can be moved to j: nothing in
 	 * between changes what it reads (variables or memory).
 	 */
-	safe(stmts, i, j, e) {
+	safe(stmts, i, j, e, isIgnored = () => false) {
 		const read = reads(e);
 		const memory = loads(e);
 		for (let k = i + 1; k < j; k++) {
 			const s = stmts[k];
-			if (s === null) {
+			if (s === null || isIgnored(s)) {
 				continue;
 			}
 			if (defsOf(s).some(name => read.has(name))) {

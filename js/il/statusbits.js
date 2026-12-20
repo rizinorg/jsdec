@@ -15,16 +15,18 @@ const ONE = { op: 'b1' };
 
 /**
  * @param {Object} h - the helpers of arch.js
- * @param {string} status - name of the status register (32 bits)
+ * @param {string} status - name of the status register
  * @param {Object} flags - { name of the flag: its bit }
+ * @param {number} width - bits of the status register
  * @returns {Object} { registers, effect } for the rules of the architecture
  */
-export default function statusBits(h, status, flags) {
-	const ALL = 0xffffffffn;
+export default function statusBits(h, status, flags, width = 32) {
+	const WIDTH = BigInt(width);
+	const ALL = (1n << WIDTH) - 1n;
 	const names = new Map(Object.entries(flags).map(([name, bit]) => [BigInt(bit), name]));
 	const FLAGS_MASK = [...names.keys()].reduce((mask, bit) => mask | (1n << bit), 0n);
 
-	const number = value => h.bitv(value, 32);
+	const number = value => h.bitv(value, width);
 	const isStatus = e => !!e && e.op === 'var' && e.name === status;
 	const isNumber = (e, value) => !!e && e.op === 'bitv' && (value === undefined || e.value === value);
 	const flag = name => ({ op: 'var', name, kind: 'global', bits: 1 });
@@ -34,9 +36,8 @@ export default function statusBits(h, status, flags) {
 	// (status >> n) & mask
 	const FIELD_READ = { op: 'logand', x: { op: 'shiftr', x: { op: 'var', name: status }, y: { op: 'bitv', value: '$n' }, fill: NONE }, y: { op: 'bitv', value: '$mask' } };
 	const NOT_ZERO = h.inv(h.isZero('$x'));
-	const FIELD_WRITE = { op: 'shiftl', x: '$x', y: { op: 'bitv', value: '$n' } };
 
-	const readBit = n => h.inv(h.isZero({ op: 'logand', x: { op: 'shiftr', x: flag(status), y: number(n), fill: NONE }, y: number(1n) }));
+	const readBit = n => h.inv(h.isZero({ op: 'logand', x: { op: 'shiftr', x: { op: 'var', name: status, kind: 'global', bits: width }, y: number(n), fill: NONE }, y: number(1n) }));
 
 	// the whole register, with the current values of the flags
 	const whole = () => [...names].reduce((e, [n, name]) => ({
@@ -72,6 +73,14 @@ export default function statusBits(h, status, flags) {
 			return e;
 		} else if (isStatus(e)) {
 			return whole();
+		} else if (e.op === 'is_zero' && h.reads(e.x).includes(status)) {
+			// status & (1 << n)
+			const bits = bitsOf(e.x).filter(b => !b || b.value !== 0n);
+			if (bits.length === 1 && bits[0] && isFlag(bits[0])) {
+				return h.inv(condition(bits[0]));
+			}
+		} else if (e.op === 'logand' && h.reads(e).includes(status) && bitsOf(e).every(b => b && b.cond === undefined && !isFlag(b))) {
+			return e;
 		}
 		const n = {};
 		Object.keys(e).forEach(k => {
@@ -80,50 +89,80 @@ export default function statusBits(h, status, flags) {
 		return n;
 	}
 
-	// the condition for which the bit 0 of the value is set: x, x & 1 or (c ? 1 : 0)
-	function condition(x) {
-		if (x.op === 'logand' && isNumber(x.y, 1n)) {
-			const c = condition(x.x);
-			return c || h.inv(h.isZero(x));
-		} else if (x.op === 'ite' && isNumber(x.x, 1n) && isNumber(x.y, 0n)) {
-			return x.cond;
-		} else if (isNumber(x, 0n) || isNumber(x, 1n)) {
-			return x.value ? ONE : NONE;
-		}
-		return null;
-	}
-
-	// adds to the map the bits set by an expression: x0 << n0 | x1 << n1 ...
-	function fields(e, bits) {
-		if (e.op === 'logor') {
-			return fields(e.x, bits) && fields(e.y, bits);
-		}
-		const o = h.match(FIELD_WRITE, e);
-		const cond = o && condition(o.x);
-		if (!cond || !bits.has(o.n)) {
-			return false;
-		}
-		bits.set(o.n, cond);
-		return true;
-	}
-
-	// the bits changed by an expression ((status & mask) | x0 << n0 ...): Map of bit => condition, or null
-	function changes(e) {
+	/**
+	 * What the bit n of an expression is: { value } for a constant, { bit } for a bit of
+	 * the status register, { cond } for a condition, or null when it is something else.
+	 */
+	function bitOf(e, n) {
 		if (isStatus(e)) {
-			return new Map();
-		} else if (e.op === 'logand' && isNumber(e.y)) {
-			const bits = changes(e.x);
-			for (let n = 0n; bits && n < 32n; n++) {
-				if (!((e.y.value >> n) & 1n)) {
-					bits.set(n, NONE);
-				}
-			}
-			return bits;
-		} else if (e.op === 'logor') {
-			const bits = changes(e.x);
-			return bits && fields(e.y, bits) ? bits : null;
+			return n < WIDTH ? { bit: n } : { value: 0n };
 		}
-		return null;
+		switch (e.op) {
+			case 'bitv':
+				return { value: (e.value >> n) & 1n };
+			case 'cast':
+				if (n >= BigInt(e.bits)) {
+					return { value: 0n };
+				}
+				return e.fill && e.fill.op !== 'b0' ? null : bitOf(e.x, n);
+			case 'shiftl':
+				if (e.y.op !== 'bitv') {
+					return null;
+				}
+				return n < e.y.value ? { value: 0n } : bitOf(e.x, n - e.y.value);
+			case 'shiftr':
+				return e.y.op === 'bitv' && (!e.fill || e.fill.op === 'b0') ? bitOf(e.x, n + e.y.value) : null;
+			case 'logand':
+			case 'logor': {
+				// the constant which decides the result, the other one leaves the bit as it is
+				const absorbing = e.op === 'logand' ? 0n : 1n;
+				const x = bitOf(e.x, n);
+				const y = bitOf(e.y, n);
+				if ((x && x.value === absorbing) || (y && y.value === absorbing)) {
+					return { value: absorbing };
+				} else if (x && y && (x.value !== undefined || y.value !== undefined)) {
+					return x.value !== undefined ? y : x;
+				}
+				// x & 1
+				return n === 0n && isNumber(e.y, 1n) && e.op === 'logand' ? { cond: h.inv(h.isZero(e)) } : null;
+			}
+			case 'ite': {
+				const x = bitOf(e.x, n);
+				const y = bitOf(e.y, n);
+				if (!x || !y || x.value === undefined || y.value === undefined) {
+					return null;
+				} else if (x.value === y.value) {
+					return x;
+				}
+				return { cond: x.value ? e.cond : h.inv(e.cond) };
+			}
+			default:
+				return null;
+		}
+	}
+
+	const bitsOf = e => Array.from({ length: width }, (_, n) => bitOf(e, BigInt(n)));
+	const isFlag = b => b.bit !== undefined && names.has(b.bit);
+
+	// the condition of a bit returned by bitOf
+	function condition(b) {
+		if (b.value !== undefined) {
+			return b.value ? ONE : NONE;
+		}
+		return isFlag(b) ? flag(names.get(b.bit)) : read(b.cond);
+	}
+
+	// the flags changed by an expression: Map of bit => condition, or null when it changes also the other bits
+	function changes(e) {
+		const bits = bitsOf(e);
+		const isKnown = (b, i) => {
+			const n = BigInt(i);
+			return names.has(n) ? !!b && (b.bit === undefined || isFlag(b)) : !!b && b.bit === n;
+		};
+		if (!bits.every(isKnown)) {
+			return null;
+		}
+		return new Map([...names.keys()].filter(n => bits[n].bit !== n).map(n => [n, condition(bits[n])]));
 	}
 
 	// true when an expression changes only the other bits: (status & mask) | x, or status & mask
@@ -132,14 +171,25 @@ export default function statusBits(h, status, flags) {
 		return kept.op === 'logand' && isStatus(kept.x) && isNumber(kept.y) && (kept.y.value & FLAGS_MASK) === FLAGS_MASK;
 	}
 
+	// sets the flags; the ones which need the old value of another flag are computed before.
+	function assign(list) {
+		const isOverwritten = ({ cond }, i) => {
+			const used = h.reads(cond);
+			return list.slice(0, i).some(x => used.includes(x.name));
+		};
+		const saved = list.filter(isOverwritten);
+		return saved.map(x => ({ op: 'set', name: 'new_' + x.name, local: true, x: x.cond }))
+			.concat(list.map(x => set(x.name, saved.includes(x) ? { op: 'var', name: 'new_' + x.name, kind: 'local', bits: 1 } : x.cond)));
+	}
+
 	// status = ... => the list of the effects which set the flags and the other bits
 	function writeStatus(e) {
 		if (keepsFlags(e.x)) {
 			return [e.x.op === 'logor' ? set(status, Object.assign({}, e.x, { y: read(e.x.y) })) : set(status, e.x)];
 		}
 		const bits = changes(e.x);
-		if (bits && [...bits.keys()].every(n => names.has(n))) {
-			return [...bits].map(([n, cond]) => set(names.get(n), read(cond)));
+		if (bits) {
+			return assign([...bits].map(([n, cond]) => ({ name: names.get(n), cond })));
 		}
 		return [set(status, read(e.x))].concat([...names].map(([n, name]) => set(name, readBit(n))));
 	}

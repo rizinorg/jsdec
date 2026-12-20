@@ -34,6 +34,7 @@ import HEXAGON from './arch.hexagon.js';
 import SPARC from './arch.sparc.js';
 import V850 from './arch.v850.js';
 import TRICORE from './arch.tricore.js';
+import M68K from './arch.m68k.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -138,6 +139,8 @@ function rulesOf(arch, bits) {
 			return V850(HELPERS);
 		case 'tricore':
 			return TRICORE(HELPERS);
+		case 'm68k':
+			return M68K(HELPERS);
 		case 'hexagon':
 			return HEXAGON();
 		case 'sh':

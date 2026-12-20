@@ -10,7 +10,7 @@
  *   { kind: 'call', target, name, args, hidden, sp, stack, defs, ret }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack
- *   { kind: 'effect', il, uses, defs, cond? } any other effect, printed as it is; a branch
+ *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
  *                                              has its condition in cond
  * Terminators:
  *   { kind: 'cond', x }                        conditional block (x true => jump)
@@ -496,15 +496,17 @@ export default class Lowering {
 		// nothing can be hoisted out of an effect (i.e. a loop), so the values are copied.
 		e = removeLets(e, (name, x, body) => replaceLet(body, name, x));
 		const defs = Array.from(writes(e));
+		// the writes of the system registers are never removed.
+		const kept = defs.filter(name => this.system.has(name));
 		if (e.op === 'branch') {
 			// the condition is kept apart, so it can be simplified like the other expressions.
 			const body = reads(e.t, reads(e.f));
 			const uses = Array.from(new Set(Array.from(body).concat(defs))).map(variable);
-			this.push({ kind: 'effect', il: e, uses, defs, cond: clone(e.cond) });
+			this.push({ kind: 'effect', il: e, uses, defs, kept, cond: clone(e.cond) });
 			return;
 		}
 		// a conditional write keeps the old value: the written variables are used too.
 		const uses = Array.from(new Set(Array.from(reads(e)).concat(defs))).map(variable);
-		this.push({ kind: 'effect', il: e, uses, defs });
+		this.push({ kind: 'effect', il: e, uses, defs, kept });
 	}
 }
