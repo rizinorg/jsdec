@@ -356,6 +356,7 @@ class Decompiler {
 		this.printer = new ILPrinter(context);
 		const addresses = new Set(graph.blocks.map(b => b.address));
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
+		rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
 		const preds = new Map();
 		this.blocks.forEach(b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).forEach(a => {
@@ -489,17 +490,28 @@ class Decompiler {
 		}
 		const found = new Set();
 		reachable.forEach(a => this.collectLabels(this.blocks.get(a)));
-		// the labels added while iterating are visited too.
-		for (const address of this.labels) {
+		// the addresses added while iterating are visited too.
+		const work = new Set(this.labels);
+		for (const address of work) {
 			if (reachable.has(address) || found.has(address)) {
 				continue;
 			}
 			found.add(address);
 			const block = this.blocks.get(address);
 			this.collectLabels(block);
-			[block.jump, block.fail].forEach(x => x !== undefined && this.labels.add(x));
+			this.labels.forEach(x => work.add(x));
+			[block.jump, block.fail].forEach(x => x !== undefined && work.add(x));
 		}
-		return Array.from(this.blocks.keys()).filter(a => found.has(a));
+		const unreached = Array.from(this.blocks.keys()).filter(a => found.has(a));
+		// the blocks are printed in this order, so only the other successors need a goto.
+		unreached.forEach((a, i) => this.jumps(a, unreached[i + 1]).forEach(x => this.labels.add(x)));
+		return unreached;
+	}
+
+	// successors of the block, except for the one which is printed after it.
+	jumps(address, next) {
+		const block = this.blocks.get(address);
+		return [block.jump, block.fail].filter(x => x !== undefined && x !== next);
 	}
 
 	// address of the block of a structurer node (a block, or the condition of one).
@@ -662,7 +674,7 @@ class Decompiler {
 			if (!b.conditional || b.pure) {
 				const terminates = !!b.term && (['return', 'tail', 'goto'].includes(b.term.kind) || (b.term.kind === 'switch' && !b.term.guard));
 				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= MAX_DUPLICATE;
-				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates, duplicate });
+				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates, duplicate, empty: !b.stmts.length && !b.term });
 				return;
 			}
 			// statements first, then the condition (which can be part of a cluster).
@@ -692,15 +704,16 @@ class Decompiler {
 			// do not fall into the blocks below.
 			body.push(cat(INDENT, kw('return'), ';'));
 		}
-		unreached.forEach(a => {
+		unreached.forEach((a, i) => {
 			const block = this.blocks.get(a);
 			body.push(...this.blockLines(a, INDENT));
-			if (block.conditional) {
-				const GOTO = kw('goto');
-				body.push(cat(INDENT, kw('if'), ' (', this.cond(a), ') ', GOTO, ' ', this.label(block.jump), '; ', kw('else'), ' ', GOTO, ' ', this.label(block.fail), ';'));
-			} else if (block.jump !== undefined) {
-				body.push(cat(INDENT, kw('goto'), ' ', this.label(block.jump), ';'));
+			const jumps = this.jumps(a, unreached[i + 1]).map(x => cat(kw('goto'), ' ', this.label(x), ';'));
+			if (!block.conditional) {
+				jumps.forEach(x => body.push(cat(INDENT, x)));
+				return;
 			}
+			const cond = jumps.length === 1 && block.jump === unreached[i + 1] ? this.notCond(a) : this.cond(a);
+			body.push(cat(INDENT, kw('if'), ' (', cond, ') ', jumps[0], jumps.length > 1 ? cat(' ', kw('else'), ' ', jumps[1]) : null));
 		});
 		const locals = this.ssa.variables().map(v => {
 			const size = v.size ? cat('[', tok(K.number, hex(v.size)), ']') : null;

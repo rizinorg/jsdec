@@ -10,6 +10,7 @@
  *           - only one of them => unconditional goto
  *           - neither => leaf / exit (terminates: true when its statements already
  *             leave the function, so no return is added after them)
+ *           - empty: true when the block has no statements
  *           - duplicate: true when a goto to this leaf is replaced by a copy of it
  *         every jump/fail must be the address of one of the blocks.
  * Output: AST (statements + boolean expressions).
@@ -44,6 +45,7 @@ function buildCfg(flowGraph, entry) {
             t: cond ? n.jump : null, f: cond ? n.fail : null,
             succs, preds: [], terminates: !!n.terminates,
             duplicate: !!n.duplicate && !succs.length,
+            empty: !!n.empty && !n.terminates,
         });
     }
     if (!info.has(entry)) {throw new Error(`unknown entry block ${entry}`);}
@@ -395,7 +397,8 @@ function buildAst(flowGraph, entry, targets = new Set()) {
                 if (a === 'break' && b === 'continue') {return { type: 'doWhile', entry: header, test: last.entry, cond: mkNot(last.cond), body: head };}
             }
         }
-        return { type: 'loop', entry: header, body };
+        // a continue at the end of the loop does nothing
+        return { type: 'loop', entry: header, body: end && end.type === 'continue' ? body.slice(0, -1) : body };
     }
 
     // loop made only of conditions, with a single exit: while (cond);
@@ -550,7 +553,71 @@ function buildAst(flowGraph, entry, targets = new Set()) {
         return out;
     }
 
-    return normalize(seq(cfg.entry, null, [], false));
+    // true when a goto of the list (or a jump from outside of the graph) needs the label of the node.
+    function isTarget(stmts, node) {
+        return targets.has(node) || stmts.some(s => (s.type === 'goto' && s.target === node) ||
+            [s.then, s.else, s.body].some(list => list && isTarget(list, node)));
+    }
+
+    // node where the statement begins, or null.
+    const nodeOf = s => (s.type === 'block' ? s.name : s.entry !== undefined ? s.entry : null);
+
+    // nodes reached from the position of the list without executing any code.
+    function nodesAt(stmts, position, follow) {
+        const nodes = [];
+        for (let k = position; k < stmts.length; k++) {
+            const node = nodeOf(stmts[k]);
+            if (node !== null) {
+                nodes.push(node);
+            }
+            if (stmts[k].type !== 'block' || !info.get(node).empty) {
+                return nodes;
+            }
+        }
+        return nodes.concat(follow);
+    }
+
+    /*
+     * Removes the jumps to the statement which is executed anyway after them:
+     *   if (c) { ...; goto X; } X: ...  -> if (c) { ... } X: ...
+     *   if (c) { goto X; } rest; X: ... -> if (!c) { rest; } X: ...
+     * `follow` = the nodes executed after the list (more than one when the first ones are empty).
+     */
+    function dropJumps(stmts, follow, root) {
+        for (let k = stmts.length - 1; k >= 0; k--) {
+            const s = stmts[k];
+            const next = nodesAt(stmts, k + 1, follow);
+            if (s.type === 'goto' && next.includes(s.target)) {
+                stmts.splice(k, 1);
+            } else if (s.type === 'if') {
+                dropJumps(s.then, next, root);
+                dropJumps(s.else, next, root);
+                if (!s.else.length && s.then.length === 1 && s.then[0].type === 'goto') {
+                    const target = s.then[0].target;
+                    let end = stmts.findIndex((x, i) => i > k + 1 && nodeOf(x) === target);
+                    end = end < 0 && follow.includes(target) ? stmts.length : end;
+                    if (end > 0) {
+                        s.then = stmts.splice(k + 1, end - k - 1);
+                        s.cond = mkNot(s.cond);
+                        continue;
+                    }
+                }
+                if (!s.then.length && s.else.length) {
+                    [s.then, s.else, s.cond] = [s.else, s.then, mkNot(s.cond)];
+                } else if (!s.then.length && !isTarget(root, s.entry)) {
+                    // both sides only went to the next statement
+                    stmts.splice(k, 1);
+                }
+            } else if (s.body) {
+                // the end of a loop goes back to its start
+                dropJumps(s.body, [], root);
+            }
+        }
+    }
+
+    const ast = normalize(seq(cfg.entry, null, [], false));
+    dropJumps(ast, [], ast);
+    return ast;
 }
 
 /* ------------------------------------------------------------------ */
@@ -637,8 +704,15 @@ function printAst(stmts, hooks = DEFAULT_HOOKS, ind = '') {
                 lines.push(cat(ind, '} ', kw('while'), ' (', expr(s.cond), ');'));
                 break;
             }
-            case 'loop':
-                lines.push(cat(ind, kw('while'), ' (', kw('true'), ') {'), ...printAst(s.body, hooks, inner), cat(ind, '}')); break;
+            case 'loop': {
+                const body = printAst(s.body, hooks, inner);
+                if (!body.length) {
+                    lines.push(cat(ind, kw('while'), ' (', kw('true'), ');'));
+                    break;
+                }
+                lines.push(cat(ind, kw('while'), ' (', kw('true'), ') {'), ...body, cat(ind, '}'));
+                break;
+            }
         }
     });
     return lines;

@@ -224,6 +224,7 @@ static void jsdec_config_register(RzConfig *cfg, bool il) {
 	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
 	if (il) {
 		rz_config_add_bool(cfg, "jsdec.il", "experimental: if true, decompiles via RzIL.", false);
+		rz_config_add_bool(cfg, "jsdec.il.sh.fixed.bank", "SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.", true);
 	}
 }
 

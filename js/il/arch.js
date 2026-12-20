@@ -12,6 +12,8 @@
  *   set(e, follow, bits) => a replacement value for a `set` of the instruction, or null;
  *                           follow(e) returns the value of the variables set before it
  *                           within the instruction (i.e. the locals)
+ *   scan(list) => receives the RzIL of all the instructions of the function, before
+ *                 the other rules are applied
  *   effect(il) => the replacement of the whole effect of the instruction
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
@@ -23,6 +25,7 @@ import ARM from './arch.arm.js';
 import ARM64 from './arch.arm64.js';
 import RISCV from './arch.riscv.js';
 import PPC from './arch.ppc.js';
+import SUPERH from './arch.sh.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -94,6 +97,9 @@ const HELPERS = {
 	match,
 	isSimple,
 	flags,
+	writes: il => writes(il),
+	reads: il => reads(il),
+	contains,
 	msb: node('msb'),
 	inv: node('inv'),
 	and: node('and'),
@@ -118,6 +124,8 @@ function rulesOf(arch, bits) {
 			return RISCV(HELPERS);
 		case 'ppc':
 			return PPC();
+		case 'sh':
+			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
 			return {};
 	}
@@ -133,6 +141,23 @@ function writes(e, out = []) {
 	}
 	Object.keys(e).forEach(k => k !== 'op' && writes(e[k], out));
 	return out;
+}
+
+// variables read by an expression or effect.
+function reads(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'var') {
+		out.push(e.name);
+	}
+	Object.keys(e).forEach(k => k !== 'op' && reads(e[k], out));
+	return out;
+}
+
+// true when the effect contains the operation.
+function contains(e, op) {
+	return !!e && typeof e === 'object' && (e.op === op || Object.keys(e).some(k => k !== 'op' && contains(e[k], op)));
 }
 
 // rebuilds the expression/effect replacing the variable reads.
@@ -169,6 +194,15 @@ export default class ArchRules {
 	systemRegisters(regs) {
 		const { system } = this.rules;
 		return new Set(system ? regs.map(r => r.name).filter(system) : []);
+	}
+
+	/**
+	 * Must be called before apply, with the RzIL of all the instructions of the function.
+	 */
+	scan(list) {
+		if (this.rules.scan) {
+			this.rules.scan(list.filter(il => !!il));
+		}
 	}
 
 	/**
