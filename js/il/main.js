@@ -462,7 +462,7 @@ class Decompiler {
 		this.printer.setParams(this.signature.names);
 		this.returned = rules.returned(context.ret, this.signature.returnsPointer);
 		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, params: this.signature.stack, isFunction });
-		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))));
+		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
@@ -731,7 +731,8 @@ class Decompiler {
 				}
 				return [cat(ind, printer.destination(s.key, s.bits), ' = ', printer.assigned(s.value, s.bits), ';')];
 			case 'call': {
-				const result = this.ssa.callResult(s) ? cat(printer.variable(s.ret), ' = ') : null;
+				const ret = this.ssa.callResult(s);
+				const result = ret ? cat(printer.variable(ret), ' = ') : null;
 				const name = s.name ? tok(K.call, s.name) : this.callName(s.target);
 				return [cat(ind, result, name, ' (', join(s.args.map(x => this.argument(x)), ', '), ');')];
 			}

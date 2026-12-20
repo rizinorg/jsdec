@@ -19,6 +19,14 @@
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
+ *   call(info, isSet) => { args, hidden, variadic, result } of a call to the function described
+ *                  by info (rizin.il_callee or null), only when the calling convention of rizin is
+ *                  not enough: args are { regs: [low, high?] } or { stack: offset from sp }, hidden
+ *                  the other registers set for the call, variadic the offset of the variable
+ *                  arguments on the stack (or null) and result the registers which can have the
+ *                  result; isSet(reg) is true when the caller sets the register
+ *   pair(name) => [low, high] when the register is a pair of them, or null
+ *   clobbers => the registers changed by a call which are not in the calling convention
  *   returned(reg, isPointer) => the register of the returned value
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
@@ -230,6 +238,20 @@ export default class ArchRules {
 
 	returned(reg, isPointer) {
 		return this.rules.returned ? this.rules.returned(reg, isPointer) : reg;
+	}
+
+	// null when the registers are the ones of the calling convention.
+	call(info, isSet) {
+		return this.rules.call ? this.rules.call(info, isSet) : null;
+	}
+
+	// the registers of a pair ([low, high]), or null.
+	pair(name) {
+		return this.rules.pair ? this.rules.pair(name) : null;
+	}
+
+	get clobbers() {
+		return this.rules.clobbers || [];
 	}
 
 	// the registers of the context with the ones added by the rules.

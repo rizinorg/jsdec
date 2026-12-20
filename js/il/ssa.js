@@ -556,7 +556,7 @@ export default class SSA {
 					args.push(stmts[k].value);
 					removed.push(stmts[k]);
 				}
-				call.args = args;
+				call.args = call.args.concat(args);
 				call.sp = null;
 				removed.forEach(s => stmts.splice(stmts.indexOf(s), 1));
 				c -= removed.length;
@@ -573,10 +573,10 @@ export default class SSA {
 	}
 
 	/**
-	 * Returns true when the result of the call is used.
+	 * Returns the register with the result of the call when it is used, otherwise null.
 	 */
 	callResult(stmt) {
-		return !!stmt.ret && !!stmt.vers && this.used.has(key(stmt.ret, stmt.vers[stmt.ret]));
+		return stmt.rets.find(ret => !!stmt.vers && this.used.has(key(ret, stmt.vers[ret]))) || null;
 	}
 
 	/**

@@ -7,9 +7,10 @@
  * Statements:
  *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, name, args, hidden, sp, stack, defs, ret }
+ *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets }
  *                                              [ret =] target (args...); sp and stack are
- *                                              set when the arguments are on the stack
+ *                                              set when the arguments are on the stack; rets are the
+ *                                              registers which can have the result (the first one used)
  *   { kind: 'live', uses }                     registers used by the code outside the function
  *                                              where the block jumps (only within ssa.js)
  *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
@@ -172,8 +173,10 @@ export default class Lowering {
 	 * @param {ILPrinter} printer - used for the widths of the expressions
 	 * @param {Object} context - rizin.il_context()
 	 * @param {Set} system - names of the system registers used by the function
+	 * @param {ArchRules} rules
 	 */
-	constructor(printer, context, system) {
+	constructor(printer, context, system, rules) {
+		this.rules = rules;
 		this.printer = printer;
 		this.system = system;
 		const regs = new Set(context.regs.map(r => r.name));
@@ -182,7 +185,7 @@ export default class Lowering {
 		// register of the value returned by the function, null when it returns nothing
 		this.returned = regs.has(context.returned) && !context.returnsVoid ? context.returned : null;
 		// registers changed by a call (the callee can change also the system ones)
-		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args, Array.from(system)))).filter(r => r && regs.has(r));
+		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args, rules.clobbers, Array.from(system)))).filter(r => r && regs.has(r));
 		// all the arguments are on the stack (i.e. cdecl)
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
@@ -190,7 +193,7 @@ export default class Lowering {
 	}
 
 	/**
-	 * What is known about the function at the address (cached): { name, nargs, known, variadic, noreturn } or null.
+	 * What is known about the function at the address (cached): see il_callee in jsdec-il.c.
 	 */
 	callee(address) {
 		if (!this.callees.has(address)) {
@@ -218,7 +221,7 @@ export default class Lowering {
 			return set;
 		}
 		const count = Math.min(info.nargs, this.args.length);
-		if (!info.known) {
+		if (!info.exact) {
 			// derived from the analysis of the callee: the registers it reads, which
 			// are arguments only when they are set by the caller.
 			return Math.min(count, set);
@@ -354,6 +357,11 @@ export default class Lowering {
 		}
 		target = target ? clone(target) : null;
 		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
+		const special = this.rules.call(info, r => this.defined.has(r));
+		if (special) {
+			this.specialCall(target, info, special);
+			return;
+		}
 		const known = info && info.nargs >= 0 && !info.variadic ? info.nargs : -1;
 		const count = this.stackArgs ? 0 : this.argumentsCount(info);
 		this.push({
@@ -362,13 +370,49 @@ export default class Lowering {
 			name: info ? info.name : null,
 			args: this.stackArgs ? [] : this.args.slice(0, count).map(variable),
 			// registers set for the call but not printed (unknown callee): they can hold stack addresses.
-			hidden: this.stackArgs || (info && info.known) ? [] : this.args.slice(count).filter(r => this.defined.has(r)).map(variable),
+			hidden: this.stackArgs || (info && info.exact) ? [] : this.args.slice(count).filter(r => this.defined.has(r)).map(variable),
 			// stack arguments: found later (see SSA), from the stores relative to sp.
 			sp: this.stackArgs ? variable(this.sp) : null,
 			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
 			defs: this.clobbers.slice(),
-			ret: this.ret,
+			rets: this.ret ? [this.ret] : [],
 		});
+		this.defined.clear();
+	}
+
+	/**
+	 * A call with the registers chosen by the rules of the architecture (see arch.js).
+	 */
+	specialCall(target, info, { args, hidden, variadic, result }) {
+		const at = offset => ({ op: 'add', x: variable(this.sp), y: { op: 'bitv', bits: this.printer.regs.get(this.sp), value: BigInt(offset) } });
+		const argument = ({ regs, stack }) => {
+			if (!regs) {
+				return { op: 'loadw', mem: 0, key: at(stack), bits: this.printer.regs.get(this.sp) };
+			}
+			const [low, high] = regs.map(variable);
+			return high ? { op: 'append', x: high, y: low } : low;
+		};
+		const [ret] = result;
+		const pair = this.rules.pair(ret);
+		this.push({
+			kind: 'call',
+			target,
+			name: info ? info.name : null,
+			args: args.map(argument),
+			hidden: hidden.map(variable),
+			sp: variadic === null ? null : at(variadic),
+			stack: variadic === null ? null : { count: -1, min: 0 },
+			defs: this.clobbers.concat(pair ? [ret] : []),
+			rets: result,
+		});
+		if (pair) {
+			// the result is in two registers
+			const bits = this.printer.regs.get(pair[0]);
+			const fill = { op: 'b0' };
+			this.push({ kind: 'assign', name: pair[0], x: { op: 'cast', bits, fill, x: variable(ret) }, bits });
+			const high = { op: 'shiftr', fill: { op: 'b0' }, x: variable(ret), y: { op: 'bitv', bits: 32, value: BigInt(bits) } };
+			this.push({ kind: 'assign', name: pair[1], x: { op: 'cast', bits, fill: { op: 'b0' }, x: high }, bits });
+		}
 		this.defined.clear();
 	}
 

@@ -590,8 +590,18 @@ RIZIN_NATIVE(il_context) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* il_callee: what is known about a called function                           */
+/* declarations of the functions                                              */
 /* ------------------------------------------------------------------------- */
+
+// size of the type in bits; the database has no size for some enums, which are integers.
+static ut32 signature_type_size(const RzTypeDB *typedb, RzType *type, bool scalar) {
+	ut64 size = rz_type_db_get_bitsize(typedb, type);
+	return size < 1 && scalar ? 32 : (ut32)size;
+}
+
+static bool callable_is_void(const RzType *type) {
+	return type->kind == RZ_TYPE_KIND_IDENTIFIER && type->identifier.name && !strcmp(type->identifier.name, "void");
+}
 
 // true when the parameter name says that the function takes a format string (printf like).
 static bool callable_is_variadic(const RzCallable *callable) {
@@ -622,48 +632,6 @@ static RzCallable *callable_from_types(RzAnalysis *analysis, RzAnalysisFunction 
 	RzCallable *callable = rz_type_func_get(typedb, name);
 	free(name);
 	return callable ? rz_type_callable_clone(callable) : NULL;
-}
-
-/**
- * Returns { name, nargs, known, variadic, noreturn } of the function at the
- * address, or null; nargs is -1 when it is unknown and known is true when the
- * type comes from the types database (otherwise it is derived from the analysis).
- */
-RIZIN_NATIVE(il_callee) {
-	RIZIN_CHECK_ARGC(1);
-	ut64 addr = 0;
-	if (!js_to_ut64(ctx, argv[0], &addr)) {
-		return JS_EXCEPTION;
-	}
-	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
-	if (!fcn) {
-		return JS_NULL;
-	}
-	JSValue object = JS_NewObject(ctx);
-	js_set_string(ctx, object, "name", fcn->name);
-	int nargs = -1;
-	bool variadic = false;
-	bool noreturn = fcn->is_noreturn;
-	// the types database is preferred; a type derived from the analysis without
-	// arguments says nothing (i.e. imports), so the count stays unknown.
-	bool known = true;
-	RzCallable *callable = callable_from_types(core->analysis, fcn);
-	if (!callable) {
-		known = false;
-		callable = rz_analysis_function_derive_type(core->analysis, fcn);
-	}
-	if (callable) {
-		int count = callable->args ? (int)rz_pvector_len(callable->args) : 0;
-		nargs = known || count > 0 ? count : -1;
-		variadic = callable_is_variadic(callable);
-		noreturn = noreturn || callable->noret;
-		rz_type_callable_free(callable);
-	}
-	JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt32(ctx, nargs));
-	JS_SetPropertyStr(ctx, object, "known", JS_NewBool(ctx, known));
-	JS_SetPropertyStr(ctx, object, "variadic", JS_NewBool(ctx, variadic));
-	JS_SetPropertyStr(ctx, object, "noreturn", JS_NewBool(ctx, noreturn));
-	return object;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -719,7 +687,8 @@ static bool signature_is_scalar(const RzTypeDB *typedb, const RzType *type, bool
 }
 
 /**
- * Returns an argument: { name, before, after, bits, is_signed, is_pointer, exact, reg?, stack? } where
+ * Returns an argument: { name, before, after, size, bits, is_signed, is_pointer, exact, reg?, stack? }
+ * where size is the one of the type in bits, bits is 0 when it is not an integer or a pointer,
  * the declaration is before + name + after, exact is false when the type is only a guess
  * of the analysis, reg is the register which has it at the start of the function and stack
  * the offset of its stack slot from the stack pointer at the start of the function.
@@ -744,7 +713,8 @@ static JSValue js_il_argument(JSContext *ctx, RzCore *core, RzAnalysisFunction *
 	bool is_signed = false;
 	bool is_pointer = false;
 	bool scalar = signature_is_scalar(typedb, arg->type, &is_signed, &is_pointer);
-	js_il_set_u32(ctx, object, "bits", scalar ? (ut32)rz_type_db_get_bitsize(typedb, arg->type) : 0);
+	js_il_set_u32(ctx, object, "size", signature_type_size(typedb, arg->type, scalar));
+	js_il_set_u32(ctx, object, "bits", scalar ? signature_type_size(typedb, arg->type, true) : 0);
 	JS_SetPropertyStr(ctx, object, "is_signed", JS_NewBool(ctx, scalar && is_signed));
 	JS_SetPropertyStr(ctx, object, "is_pointer", JS_NewBool(ctx, is_pointer));
 	JS_SetPropertyStr(ctx, object, "exact", JS_NewBool(ctx, exact));
@@ -836,6 +806,78 @@ RIZIN_NATIVE(il_signature) {
 	}
 	JS_SetPropertyStr(ctx, object, "args", args);
 	rz_type_callable_free(callable);
+	return object;
+}
+
+/* ------------------------------------------------------------------------- */
+/* il_callee: what is known about a called function                           */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Returns { name, nargs, known, exact, variadic, noreturn, args, ret } of the function at
+ * the address, or null; nargs is -1 when it is unknown, known is true when the type comes
+ * from the types database and exact also when it comes from the debug data (otherwise it is
+ * derived from the analysis); args are the ones of js_il_argument and ret is { is_void,
+ * is_pointer, bits }, where bits is 0 when the type is unknown.
+ */
+RIZIN_NATIVE(il_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+	if (!fcn) {
+		return JS_NULL;
+	}
+	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	JSValue object = JS_NewObject(ctx);
+	js_set_string(ctx, object, "name", fcn->name);
+	// a type derived from the analysis without arguments says nothing (i.e. imports), so
+	// the count stays unknown.
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	bool has_debug_info = !!callable;
+	if (!callable) {
+		callable = callable_from_types(core->analysis, fcn);
+	}
+	bool exact = !!callable;
+	if (!callable) {
+		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	}
+	int nargs = -1;
+	bool variadic = false;
+	bool noreturn = fcn->is_noreturn;
+	JSValue args = JS_NewArray(ctx);
+	JSValue ret = JS_NewObject(ctx);
+	if (callable) {
+		size_t count = callable->args ? rz_pvector_len(callable->args) : 0;
+		nargs = exact || count > 0 ? (int)count : -1;
+		variadic = callable_is_variadic(callable);
+		noreturn = noreturn || callable->noret;
+		st64 index = 0;
+		for (size_t i = 0; i < count; i++) {
+			const RzCallableArg *arg = rz_pvector_at(callable->args, i);
+			js_array_push(ctx, args, &index, arg && arg->type ? js_il_argument(ctx, core, fcn, arg, exact, NULL) : JS_NewObject(ctx));
+		}
+		// DWARF has no type for the functions which return nothing.
+		bool is_void = callable->ret ? callable_is_void(callable->ret) : has_debug_info;
+		bool is_signed = false;
+		bool is_pointer = false;
+		if (callable->ret && !is_void) {
+			bool scalar = signature_is_scalar(typedb, callable->ret, &is_signed, &is_pointer);
+			js_il_set_u32(ctx, ret, "bits", signature_type_size(typedb, callable->ret, scalar));
+		}
+		JS_SetPropertyStr(ctx, ret, "is_void", JS_NewBool(ctx, is_void));
+		JS_SetPropertyStr(ctx, ret, "is_pointer", JS_NewBool(ctx, is_pointer));
+		rz_type_callable_free(callable);
+	}
+	JS_SetPropertyStr(ctx, object, "args", args);
+	JS_SetPropertyStr(ctx, object, "ret", ret);
+	JS_SetPropertyStr(ctx, object, "nargs", JS_NewInt32(ctx, nargs));
+	JS_SetPropertyStr(ctx, object, "known", JS_NewBool(ctx, exact && !has_debug_info));
+	JS_SetPropertyStr(ctx, object, "exact", JS_NewBool(ctx, exact));
+	JS_SetPropertyStr(ctx, object, "variadic", JS_NewBool(ctx, variadic));
+	JS_SetPropertyStr(ctx, object, "noreturn", JS_NewBool(ctx, noreturn));
 	return object;
 }
 
