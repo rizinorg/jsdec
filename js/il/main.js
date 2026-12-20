@@ -1034,7 +1034,8 @@ export default function main(args) {
 		return;
 	}
 	const constants = new Map();
-	Fold.setMemory((address, bits) => {
+	const harvard = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')).harvard;
+	Fold.setMemory(harvard ? null : (address, bits) => {
 		const key = address.toString() + ':' + bits;
 		if (!constants.has(key)) {
 			constants.set(key, rizin.il_read_constant(address, bits / 8));

@@ -14,6 +14,9 @@ import Floats from './floats.js';
 import Fold from './fold.js';
 import { K, cat, tok, join } from './tokens.js';
 
+// keywords of C, which cannot be the names of the variables.
+const C_KEYWORDS = new Set(['auto', 'break', 'case', 'char', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum', 'extern', 'float', 'for', 'goto', 'if', 'inline', 'int', 'long', 'register', 'restrict', 'return', 'short', 'signed', 'sizeof', 'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void', 'volatile', 'while', 'bool', 'true', 'false']);
+
 const INDENT = '    ';
 
 function hex(value) {
@@ -290,9 +293,10 @@ export default class ILPrinter {
 		return this.node(e).s;
 	}
 
-	// a variable: registers and the other variables (stack, temporaries) have different colors.
+	// a variable: registers and the other variables (stack, temporaries) have different colors;
+	// a register named as a keyword of C (i.e. the if flag of the AVR) gets a suffix.
 	variable(name) {
-		return tok(this.regs.has(name) ? K.register : K.variable, name);
+		return tok(this.regs.has(name) ? K.register : K.variable, C_KEYWORDS.has(name) ? name + '_' : name);
 	}
 
 	number(text) {

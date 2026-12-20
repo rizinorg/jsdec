@@ -35,6 +35,8 @@
  *   inlineCall(target, address) => the effect of the called function, which replaces the call at
  *                                  the address, or null
  *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   harvard => true when the data memory is not the memory of the code (i.e. the one of the
+ *              binary): the loads of constant addresses are never read from the binary
  *   usesRegisters => true when there is no calling convention: the arguments and the results are
  *                    the registers which the functions really use (see registers.js)
  *   stackBias => offset of the top of the stack from the stack pointer
@@ -60,6 +62,7 @@ import TRICORE from './arch.tricore.js';
 import M68K from './arch.m68k.js';
 import XTENSA from './arch.xtensa.js';
 import GB from './arch.gb.js';
+import AVR from './arch.avr.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -174,6 +177,8 @@ function rulesOf(arch, bits) {
 			return HEXAGON();
 		case 'gb':
 			return GB(HELPERS);
+		case 'avr':
+			return AVR(HELPERS);
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -297,6 +302,10 @@ export default class ArchRules {
 
 	get entry() {
 		return this.rules.entry || null;
+	}
+
+	get harvard() {
+		return !!this.rules.harvard;
 	}
 
 	get usesRegisters() {

@@ -19,6 +19,7 @@
  */
 
 import { isVar } from './lower.js';
+import Fold from './fold.js';
 
 const key = (name, ver) => name + '#' + ver;
 // lattice of the offsets: undefined (not known yet), null (not an offset), { off, anchor }
@@ -91,8 +92,9 @@ export default class StackVariables {
 			const k = key(e.name, e.ver);
 			return this.offsets.has(k) ? this.offsets.get(k) : this.ssa.defs.has(k) ? undefined : BOTTOM;
 		}
-		if (e.op === 'cast' && e.bits === this.bits && (!e.fill || e.fill.op === 'b0')) {
-			// same width as the stack pointer (i.e. the result of an addition)
+		if (e.op === 'cast' && e.bits >= this.bits && (!e.fill || e.fill.op === 'b0')) {
+			// same width as the stack pointer (i.e. the result of an addition), or its zero
+			// extension to the width of the addresses (i.e. the 16 bits pointers of the AVR)
 			return this.offset(e.x);
 		}
 		if ((e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
@@ -102,6 +104,15 @@ export default class StackVariables {
 			}
 			const value = BigInt.asIntN(e.y.bits, e.y.value);
 			return { off: e.op === 'add' ? base.off + value : base.off - value, anchor: base.anchor };
+		}
+		if (e.op === 'append') {
+			// the halves of a pointer written one at a time (i.e. Y of the AVR is r29:r28)
+			const value = x => {
+				const s = isVar(x) ? this.ssa.defs.get(key(x.name, x.ver)) : null;
+				return s && s.kind === 'assign' && s.name === x.name ? s.x : x;
+			};
+			const whole = Fold.pure({ op: 'append', x: value(e.x), y: value(e.y) });
+			return whole.op === 'append' ? BOTTOM : this.offset(whole);
 		}
 		const low = e.op === 'logand' ? this.alignment(e.y) : null;
 		if (low !== null) {

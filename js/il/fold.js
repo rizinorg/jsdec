@@ -1006,6 +1006,14 @@ function pure(e) {
 				// same width: the cast does nothing.
 				return x;
 			}
+			if (x && x.op === 'append' && deepWidth(x.y) && n.bits <= deepWidth(x.y)) {
+				// (k)APPEND(high, low) => (k)low: only bits of the low part are kept
+				return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.y });
+			}
+			if (x && x.op === 'shiftr' && x.x.op === 'append' && isConst(x.y) && x.y.value === BigInt(deepWidth(x.x.y) || -1) && n.bits <= (deepWidth(x.x.x) || 0)) {
+				// (k)(APPEND(high, low) >> width(low)) => (k)high (i.e. the halves of a register pair)
+				return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x.x });
+			}
 			if (!isConst(x) || !isBool(n.fill)) {
 				return n;
 			}
