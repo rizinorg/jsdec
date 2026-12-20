@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * Rules of the architectures whose lifter has only 8 bits registers, while the ISA uses
- * pairs of them (i.e. hl of the GameBoy, X/Y/Z of the AVR): the pairs are read as
+ * Rules of the architectures whose lifter has only the halves of some registers, while the
+ * ISA uses the whole pairs (i.e. hl of the GameBoy, X/Y/Z of the AVR, er0 of the H8/300H): the pairs are read as
  * APPEND(high, low) and written one half at a time. Here each pair is also a register:
  * every write of a pair, or of one of its halves, sets both the pair and the halves, and
  * the ones which are not used are removed with the dead code.
@@ -17,18 +17,20 @@ const set = (name, x) => ({ op: 'set', name, x });
  * Returns { registers, pair, effect } (see arch.js) of the pairs.
  * @param {object} h - the helpers of arch.js
  * @param {object} pairs - name of the pair => [low, high]
+ * @param {number} half - bits of each half
  */
-export default function registerPairs(h, pairs) {
-	const halves = new Map(Object.keys(pairs).flatMap(pair => pairs[pair].map(half => [half, pair])));
-	const lower = x => ({ op: 'cast', bits: 8, fill: b0, x });
-	const higher = x => lower({ op: 'shiftr', fill: b0, x, y: h.bitv(8n, 8) });
-	const one = { op: 'bitv', bits: 8, value: 1n };
+export default function registerPairs(h, pairs, half = 8) {
+	const HALF = BigInt(half);
+	const halves = new Map(Object.keys(pairs).flatMap(pair => pairs[pair].map(name => [name, pair])));
+	const lower = x => ({ op: 'cast', bits: half, fill: b0, x });
+	const higher = x => lower({ op: 'shiftr', fill: b0, x, y: h.bitv(HALF, 8) });
+	const one = { op: 'bitv', bits: half, value: 1n };
 
 	// what the two halves are set to => the value of the pair
-	const isLower = (e, x) => e.op === 'cast' && e.bits === 8 && h.equal(e.x, x);
-	const shifted = e => (e.op === 'cast' && e.bits === 8 && e.x.op === 'shiftr' && e.x.y.op === 'bitv' && e.x.y.value === 8n ? e.x.x : null);
+	const isLower = (e, x) => e.op === 'cast' && e.bits === half && h.equal(e.x, x);
+	const shifted = e => (e.op === 'cast' && e.bits === half && e.x.op === 'shiftr' && e.x.y.op === 'bitv' && e.x.y.value === HALF ? e.x.x : null);
 	const same = (e, name) => e.op === 'var' && e.name === name;
-	const step = (e, op, name) => e.op === op && same(e.x, name) && h.equal(h.match({ op: 'bitv', bits: '$b', value: '$v' }, e.y), { b: 8, v: 1n });
+	const step = (e, op, name) => e.op === op && same(e.x, name) && h.equal(h.match({ op: 'bitv', bits: '$b', value: '$v' }, e.y), { b: half, v: 1n });
 
 	/**
 	 * The value of a pair written by two consecutive effects, or null.
@@ -45,7 +47,7 @@ export default function registerPairs(h, pairs) {
 		const isLowFirst = first.name === low;
 		const [l, u] = isLowFirst ? [first.x, second.x] : [second.x, first.x];
 		if (l.op === 'bitv' && u.op === 'bitv') {
-			return { pair, x: h.bitv((u.value << 8n) | l.value, 16) };
+			return { pair, x: h.bitv((u.value << HALF) | l.value, 2 * half) };
 		}
 		const whole = shifted(u);
 		if (whole && !isLowFirst && isLower(l, whole)) {
@@ -59,7 +61,7 @@ export default function registerPairs(h, pairs) {
 		// inc: the high half changes when the low one becomes zero; dec: when it was zero
 		const op = isLowFirst ? 'add' : 'sub';
 		const isStep = step(l, op, low) && u.op === 'ite' && u.cond.op === 'is_zero' && same(u.cond.x, low) && step(u.x, op, high) && same(u.y, high);
-		return isStep ? { pair, x: { op, x: variable(pair), y: Object.assign({}, one, { bits: 16 }) } } : null;
+		return isStep ? { pair, x: { op, x: variable(pair), y: Object.assign({}, one, { bits: 2 * half }) } } : null;
 	}
 
 	// APPEND(high, low) => pair
@@ -104,7 +106,7 @@ export default function registerPairs(h, pairs) {
 	}
 
 	return {
-		registers: Object.keys(pairs).map(name => ({ name, bits: 16 })),
+		registers: Object.keys(pairs).map(name => ({ name, bits: 2 * half })),
 		pair: name => pairs[name] || null,
 		effect,
 	};

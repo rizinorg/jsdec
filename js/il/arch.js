@@ -63,6 +63,7 @@ import M68K from './arch.m68k.js';
 import XTENSA from './arch.xtensa.js';
 import GB from './arch.gb.js';
 import AVR from './arch.avr.js';
+import H8300 from './arch.h8300.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -179,6 +180,8 @@ function rulesOf(arch, bits) {
 			return GB(HELPERS);
 		case 'avr':
 			return AVR(HELPERS);
+		case 'h8300':
+			return H8300(HELPERS);
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
