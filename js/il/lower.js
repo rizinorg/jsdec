@@ -169,14 +169,16 @@ export default class Lowering {
 	/**
 	 * @param {ILPrinter} printer - used for the widths of the expressions
 	 * @param {Object} context - rizin.il_context()
+	 * @param {Set} system - names of the system registers used by the function
 	 */
-	constructor(printer, context) {
+	constructor(printer, context, system) {
 		this.printer = printer;
+		this.system = system;
 		const regs = new Set(context.regs.map(r => r.name));
 		this.ret = regs.has(context.ret) ? context.ret : null;
 		this.args = (context.args || []).filter(r => regs.has(r));
-		// registers changed by a call
-		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args))).filter(r => r && regs.has(r));
+		// registers changed by a call (the callee can change also the system ones)
+		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args, Array.from(system)))).filter(r => r && regs.has(r));
 		// all the arguments are on the stack (i.e. cdecl)
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
@@ -295,6 +297,9 @@ export default class Lowering {
 
 	push(stmt) {
 		stmt.op = this.op;
+		if (stmt.kind === 'assign' && !stmt.local && this.system.has(stmt.name)) {
+			stmt.system = true;
+		}
 		['x', 'key', 'value', 'target', 'cond'].forEach(k => {
 			if (stmt[k]) {
 				stmt[k] = this.hoist(stmt[k]);

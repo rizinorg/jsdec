@@ -187,7 +187,7 @@ function isComparison(e) {
 }
 
 function isSideEffect(s) {
-	return s.kind === 'store' || s.kind === 'call' || s.kind === 'effect';
+	return s.kind === 'store' || s.kind === 'call' || s.kind === 'effect' || !!s.system;
 }
 
 export default class SSA {
@@ -239,7 +239,8 @@ export default class SSA {
 	 * True when the statement may change the memory read by the expression.
 	 */
 	clobbersMemory(s, read) {
-		if (s.kind === 'call' || s.kind === 'effect') {
+		if (s.kind === 'call' || s.kind === 'effect' || s.system) {
+			// a system register can change how the memory is accessed (i.e. interrupts, address translation).
 			return true;
 		}
 		if (s.kind !== 'store') {
@@ -742,7 +743,7 @@ export default class SSA {
 			const stmts = block.stmts;
 			for (let i = 0; i < stmts.length; i++) {
 				const s = stmts[i];
-				if (!s || s.kind !== 'assign') {
+				if (!s || s.kind !== 'assign' || s.system) {
 					continue;
 				}
 				const ver = s.vers[s.name];

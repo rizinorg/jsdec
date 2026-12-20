@@ -12,6 +12,9 @@
  *   set(e, follow, bits) => a replacement value for a `set` of the instruction, or null;
  *                           follow(e) returns the value of the variables set before it
  *                           within the instruction (i.e. the locals)
+ *   effect(il) => the replacement of the whole effect of the instruction
+ *   system(name) => true when a register controls the CPU (i.e. it disables the
+ *                   interrupts): its writes are never removed
  * Everything else is generic and must not be added here.
  */
 
@@ -19,6 +22,7 @@ import X86 from './arch.x86.js';
 import ARM from './arch.arm.js';
 import ARM64 from './arch.arm64.js';
 import RISCV from './arch.riscv.js';
+import PPC from './arch.ppc.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -112,6 +116,8 @@ function rulesOf(arch, bits) {
 			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
 		case 'riscv':
 			return RISCV(HELPERS);
+		case 'ppc':
+			return PPC();
 		default:
 			return {};
 	}
@@ -155,6 +161,14 @@ export default class ArchRules {
 	constructor(arch, bits) {
 		this.bits = bits;
 		this.rules = rulesOf(arch, bits);
+	}
+
+	/**
+	 * Returns the names of the registers (of the context) which control the CPU.
+	 */
+	systemRegisters(regs) {
+		const { system } = this.rules;
+		return new Set(system ? regs.map(r => r.name).filter(system) : []);
 	}
 
 	/**

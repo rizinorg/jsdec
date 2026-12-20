@@ -367,7 +367,15 @@ class Decompiler {
 		this.labels = new Set();
 		this.printed = new Set();
 		this.asm = options.assembly ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
-		const lowering = new Lowering(this.printer, context);
+		const system = rules.systemRegisters(context.regs);
+		const used = new Set();
+		if (system.size) {
+			this.blocks.forEach(b => b.ops.forEach(op => {
+				reads(op.il).forEach(name => used.add(name));
+				writes(op.il).forEach(name => used.add(name));
+			}));
+		}
+		const lowering = new Lowering(this.printer, context, new Set(Array.from(system).filter(name => used.has(name))));
 		this.blocks.forEach(b => lowering.block(b));
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
