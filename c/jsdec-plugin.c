@@ -167,7 +167,7 @@ static bool rz_cmd_pdd_init(RzCore *core, void **user) {
 		return false;
 	}
 
-	jsdec_config_register(core->config, true);
+	jsdec_config_register(core->config);
 
 	RzCmdDesc *pdd = rz_cmd_desc_group_new(rcmd, root_cd, "pdd", name_handler(pdd), &name_help(pdd), &pdd_usage);
 	if (!pdd) {

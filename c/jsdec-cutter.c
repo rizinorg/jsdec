@@ -196,7 +196,7 @@ static RzAnnotatedCode *parse_json(RzStrBuf *sb) {
 }
 
 RZ_API void jsdec_init_config(RzCore *core) {
-	jsdec_config_register(core->config, false);
+	jsdec_config_register(core->config);
 }
 
 RZ_API RzAnnotatedCode *jsdec_as_annotation(RzCore *core, ut64 addr) {
