@@ -661,28 +661,48 @@ function printAst(stmts, hooks = DEFAULT_HOOKS, ind = '') {
     const expr = e => exprToString(e, hooks);
     const inner = ind + '    ';
     stmts.forEach((s) => {
-        if (s.entry !== undefined && hooks.stmtLabel) {
-            const lbl = hooks.stmtLabel(s.entry, ind);
-            if (lbl) {
-                lines.push(lbl);
-            }
+        const lbl = s.entry !== undefined && hooks.stmtLabel ? hooks.stmtLabel(s.entry, ind) : null;
+        if (lbl) {
+            lines.push(lbl);
         }
         switch (s.type) {
             case 'block': lines.push(...hooks.block(s.name, ind)); break;
             case 'break': case 'continue': case 'return': lines.push(cat(ind, kw(s.type), ';')); break;
             case 'goto': lines.push(cat(ind, kw('goto'), ' ', hooks.label(s.target), ';')); break;
             case 'if': {
-                let cur = s, head = cat(kw('if'));
+                // if (cond) { lines } else if (cond) { lines } ... else { other }
+                const sides = [];
+                let cur = s, other = [];
                 for (; ;) {
-                    lines.push(cat(ind, head, ' (', expr(cur.cond), ') {'));
-                    lines.push(...printAst(cur.then, hooks, inner));
-                    if (cur.else.length === 1 && cur.else[0].type === 'if' && !(hooks.hasLabel && hooks.hasLabel(cur.else[0].entry))) {
-                        cur = cur.else[0]; head = cat('} ', kw('else'), ' ', kw('if')); continue;
+                    const then = printAst(cur.then, hooks, inner);
+                    const next = cur.else.length === 1 && cur.else[0].type === 'if' ? cur.else[0] : null;
+                    if (then.length && next && !(hooks.hasLabel && hooks.hasLabel(next.entry))) {
+                        sides.push({ cond: cur.cond, lines: then });
+                        cur = next; continue;
                     }
-                    if (cur.else.length) { lines.push(cat(ind, '} ', kw('else'), ' {')); lines.push(...printAst(cur.else, hooks, inner)); }
-                    lines.push(cat(ind, '}'));
+                    other = printAst(cur.else, hooks, inner);
+                    if (then.length) {
+                        sides.push({ cond: cur.cond, lines: then });
+                    } else if (other.length) {
+                        // the blocks of a side can have nothing to print: only the other side is shown.
+                        sides.push({ cond: mkNot(cur.cond), lines: other });
+                        other = [];
+                    }
                     break;
                 }
+                if (!sides.length) {
+                    // nothing depends on the condition
+                    if (lbl) {
+                        lines.push(cat(lines.pop(), ' ;'));
+                    }
+                    break;
+                }
+                sides.forEach((side, i) => {
+                    const head = i ? cat('} ', kw('else'), ' ', kw('if')) : kw('if');
+                    lines.push(cat(ind, head, ' (', expr(side.cond), ') {'), ...side.lines);
+                });
+                if (other.length) { lines.push(cat(ind, '} ', kw('else'), ' {'), ...other); }
+                lines.push(cat(ind, '}'));
                 break;
             }
             case 'while': {

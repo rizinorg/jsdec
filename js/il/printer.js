@@ -61,6 +61,8 @@ const MIRROR = { ule: ['>=', 'uge'], ult: ['>', 'ugt'], sle: ['>=', 'sge'], slt:
 // operators which are always wrapped when mixed with other binary operators.
 const PICKY = [P.lor, P.bor, P.bxor, P.band, P.shift];
 
+const COMPARISONS = [P.equality, P.relational];
+
 // operators whose result depends on the sign of the operands
 const RELATIONAL = ['<', '<=', '>', '>='];
 const DIVISION = ['/', '%'];
@@ -75,6 +77,12 @@ const DIRTY = 'dirty';
 
 const BOOLEAN = ['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero',
 	'is_finite', 'is_nan', 'is_inf', 'is_fzero', 'is_fneg', 'is_fpos', 'forder', 'frequal', 'fexcept'];
+
+// returns x when the expression is x != 0 and x is only one bit (y & 1), otherwise null.
+function testedBit(e) {
+	const x = e.op === 'inv' && e.x.op === 'is_zero' ? e.x.x : null;
+	return x && x.op === 'logand' && x.y.op === 'bitv' && x.y.value === 1n ? x : null;
+}
 
 export default class ILPrinter {
 	/**
@@ -147,8 +155,14 @@ export default class ILPrinter {
 			case 'sdiv':
 			case 'smod':
 				return asSigned;
-			case 'shiftr':
-				return e.fill && e.fill.op === 'msb' ? asSigned : asUnsigned;
+			case 'shiftr': {
+				if (e.fill && e.fill.op !== 'b0') {
+					return e.fill.op === 'msb' ? asSigned : asUnsigned;
+				}
+				// the result has the type of the operand, i.e. (c ? 2 : 4) >> 1 is an int
+				const t = this.ctype(e.x);
+				return t.signed && t.bits === bits && t.value === UNSIGNED ? { signed: true, bits, value: UNSIGNED } : asUnsigned;
+			}
 			case 'shiftl':
 			case 'neg':
 			case 'lognot': {
@@ -297,6 +311,13 @@ export default class ILPrinter {
 			// !(a == b) => a != b
 			return this.binary(e.x.x, e.x.y, ['!=', P.equality]);
 		}
+		if (e.op === 'xor') {
+			const [x, y] = [testedBit(e.x), testedBit(e.y)];
+			if (x && y && this.width(x) === this.width(y)) {
+				// ((a & 1) != 0) != ((b & 1) != 0) => (a & 1) != (b & 1)
+				return this.binary(x, y, BINARY.xor);
+			}
+		}
 		if (BINARY[e.op]) {
 			return this.binary(e.x, e.y, BINARY[e.op]);
 		}
@@ -387,7 +408,9 @@ export default class ILPrinter {
 	wrap(e, required, picky) {
 		const n = this.node(e);
 		const mixed = picky && n.binary && n.p !== required;
-		return n.p < required || mixed ? cat('(', n.s, ')') : n.s;
+		// a comparison used as operand of another one: a != b != c => (a != b) != c
+		const nested = COMPARISONS.includes(n.p) && COMPARISONS.includes(required);
+		return n.p < required || mixed || nested ? cat('(', n.s, ')') : n.s;
 	}
 
 	// as wrap, but without the bits over the width of the value.
