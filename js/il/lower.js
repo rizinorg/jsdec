@@ -235,7 +235,7 @@ export default class Lowering {
 	block(block) {
 		this.stmts = [];
 		this.term = null;
-		// variables set in the block since the last call
+		// registers set in the block, without the ones changed by the last call
 		this.defined = new Set();
 		const ops = block.ops;
 		ops.forEach((op, i) => {
@@ -252,6 +252,9 @@ export default class Lowering {
 			}
 			if (op.call) {
 				this.call(op);
+				if (op.tailCall) {
+					this.term = { kind: 'return', x: this.returned ? variable(this.returned) : null, op };
+				}
 				return;
 			}
 			const list = isLast && block.tail ? block.tail.slice() : flatten(op.il);
@@ -357,7 +360,7 @@ export default class Lowering {
 		}
 		target = target ? clone(target) : null;
 		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
-		const special = this.rules.call(info, r => this.defined.has(r));
+		const special = this.rules.call(info, r => this.defined.has(r), op.il);
 		if (special) {
 			this.specialCall(target, info, special);
 			return;
@@ -377,13 +380,14 @@ export default class Lowering {
 			defs: this.clobbers.slice(),
 			rets: this.ret ? [this.ret] : [],
 		});
-		this.defined.clear();
+		this.clobbers.forEach(name => this.defined.delete(name));
 	}
 
 	/**
 	 * A call with the registers chosen by the rules of the architecture (see arch.js).
 	 */
-	specialCall(target, info, { args, hidden, variadic, result }) {
+	specialCall(target, info, { args, hidden, variadic, result, clobbers }) {
+		const changed = clobbers ? Array.from(new Set(clobbers.concat(Array.from(this.system)))) : this.clobbers;
 		const at = offset => ({ op: 'add', x: variable(this.sp), y: { op: 'bitv', bits: this.printer.regs.get(this.sp), value: BigInt(offset) } });
 		const argument = ({ regs, stack }) => {
 			if (!regs) {
@@ -402,7 +406,7 @@ export default class Lowering {
 			hidden: hidden.map(variable),
 			sp: variadic === null ? null : at(variadic),
 			stack: variadic === null ? null : { count: -1, min: 0 },
-			defs: this.clobbers.concat(pair ? [ret] : []),
+			defs: changed.concat(pair ? [ret] : []),
 			rets: result,
 		});
 		if (pair) {
@@ -413,7 +417,7 @@ export default class Lowering {
 			const high = { op: 'shiftr', fill: { op: 'b0' }, x: variable(ret), y: { op: 'bitv', bits: 32, value: BigInt(bits) } };
 			this.push({ kind: 'assign', name: pair[1], x: { op: 'cast', bits, fill: { op: 'b0' }, x: high }, bits });
 		}
-		this.defined.clear();
+		changed.forEach(name => this.defined.delete(name));
 	}
 
 	effect(e) {
@@ -432,7 +436,9 @@ export default class Lowering {
 				}
 				// a local variable lives only within the instruction (setl).
 				this.push({ kind: 'assign', name: e.name, x, bits, local: !!e.local });
-				this.defined.add(e.name);
+				if (!e.copy || this.defined.has(e.x.name)) {
+					this.defined.add(e.name);
+				}
 				break;
 			}
 			case 'store':

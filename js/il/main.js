@@ -126,7 +126,7 @@ class Block {
 		if (rules.packets) {
 			this.splitPackets();
 		}
-		this.takeDelayedJumps();
+		this.takeDelayedJumps(rules);
 		this.dropFallThrough();
 		this.reorderDelaySlots();
 		this.terminal();
@@ -168,9 +168,9 @@ class Block {
 	 *   call f => o7 = pc;  slot => EA = f; (slot); jmp EA
 	 * The jump goes back to its instruction, executed after the slot; the
 	 * destination is still computed before it, because the slot can change the
-	 * registers it uses (i.e. ret; restore).
+	 * registers it uses (i.e. ret; restore). What follows a tail call is never executed.
 	 */
-	takeDelayedJumps() {
+	takeDelayedJumps(rules) {
 		for (let i = 0; i + 1 < this.ops.length; i++) {
 			const op = this.ops[i];
 			const slot = this.ops[i + 1];
@@ -180,12 +180,24 @@ class Block {
 				continue;
 			}
 			const jump = list.pop();
-			const moved = [Object.assign({}, slot, { il: { op: 'seq', list } }), Object.assign({}, op, { il: jump, delay: 0 })];
+			const set = isVar(jump.dst) ? list.findLast(e => e.op === 'set' && e.name === jump.dst.name) : null;
+			const target = set ? set.x : jump.dst;
+			const inlined = op.call && target.op === 'bitv' ? rules.inlineCall(target.value, op.offset) : null;
+			const moved = [Object.assign({}, slot, { il: { op: 'seq', list } }), Object.assign({}, op, inlined ? { il: inlined, delay: 0, call: false } : { il: jump, delay: 0 })];
 			if (!flatten(op.il).every(isNop)) {
 				moved.unshift(Object.assign({}, op, { call: false, ret: false, delay: 0 }));
 			}
 			this.ops.splice(i, 2, ...moved);
 			i += moved.length - 1;
+			if (op.call && rules.isTailCall(moved[moved.length - 2].il)) {
+				this.ops[i].tailCall = true;
+				this.ops.splice(i + 1);
+				this.cases = [];
+				this.jump = undefined;
+				this.fail = undefined;
+			} else if (op.call && this.ops[i + 1] && rules.isCallData(this.ops[i + 1].il)) {
+				this.ops.splice(i + 1, 1);
+			}
 		}
 	}
 
@@ -461,7 +473,7 @@ class Decompiler {
 		this.renameTemporaries(this.signature.names);
 		this.printer.setParams(this.signature.names);
 		this.returned = rules.returned(context.ret, this.signature.returnsPointer);
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, params: this.signature.stack, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret, params: this.signature.stack, stackBias: rules.stackBias, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);

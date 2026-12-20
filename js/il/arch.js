@@ -14,20 +14,28 @@
  *                           within the instruction (i.e. the locals)
  *   scan(list) => receives the RzIL of all the instructions of the function, before
  *                 the other rules are applied
- *   effect(il) => the replacement of the whole effect of the instruction
+ *   effect(il) => the replacement of the whole effect of the instruction; a `set` with copy: true
+ *                 gives another name to a register, which is an argument only if it was one before
  *   packets => true when the first instruction of a packet has the RzIL of all of them
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
- *   call(info, isSet) => { args, hidden, variadic, result } of a call to the function described
+ *   call(info, isSet, il) => { args, hidden, variadic, result, clobbers? } of a call to the function described
  *                  by info (rizin.il_callee or null), only when the calling convention of rizin is
  *                  not enough: args are { regs: [low, high?] } or { stack: offset from sp }, hidden
  *                  the other registers set for the call, variadic the offset of the variable
  *                  arguments on the stack (or null) and result the registers which can have the
- *                  result; isSet(reg) is true when the caller sets the register
+ *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
+ *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
  *   clobbers => the registers changed by a call which are not in the calling convention
  *   returned(reg, isPointer) => the register of the returned value
+ *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
+ *                       the caller of this one
+ *   inlineCall(target, address) => the effect of the called function, which replaces the call at
+ *                                  the address, or null
+ *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   stackBias => offset of the top of the stack from the stack pointer
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
@@ -123,6 +131,7 @@ const HELPERS = {
 	writes: il => writes(il),
 	reads: il => reads(il),
 	contains,
+	flatten,
 	msb: node('msb'),
 	inv: node('inv'),
 	and: node('and'),
@@ -148,7 +157,7 @@ function rulesOf(arch, bits) {
 		case 'ppc':
 			return PPC();
 		case 'sparc':
-			return SPARC();
+			return SPARC(HELPERS, bits);
 		case 'v850':
 			return V850(HELPERS);
 		case 'tricore':
@@ -164,6 +173,11 @@ function rulesOf(arch, bits) {
 		default:
 			return {};
 	}
+}
+
+// the effects of an instruction in their order, without the nested sequences.
+function flatten(il) {
+	return il.op === 'seq' ? il.list.flatMap(flatten) : [il];
 }
 
 // variables written by an effect (nested ones included).
@@ -241,8 +255,24 @@ export default class ArchRules {
 	}
 
 	// null when the registers are the ones of the calling convention.
-	call(info, isSet) {
-		return this.rules.call ? this.rules.call(info, isSet) : null;
+	call(info, isSet, il) {
+		return this.rules.call ? this.rules.call(info, isSet, il) : null;
+	}
+
+	isTailCall(slot) {
+		return !!this.rules.isTailCall && this.rules.isTailCall(slot);
+	}
+
+	inlineCall(target, address) {
+		return this.rules.inlineCall ? this.rules.inlineCall(target, address) : null;
+	}
+
+	isCallData(il) {
+		return !!il && !!this.rules.isCallData && this.rules.isCallData(il);
+	}
+
+	get stackBias() {
+		return this.rules.stackBias || 0;
 	}
 
 	// the registers of a pair ([low, high]), or null.

@@ -305,7 +305,8 @@ export default class StackVariables {
 		};
 		const name = (off, anchor, isVariable) => {
 			const id = (anchor || '') + '@' + off;
-			const base = argument(off, anchor, isVariable) || hexName(off);
+			const position = anchor ? off : off - this.ssa.stackBias;
+			const base = argument(position, anchor, isVariable) || hexName(position);
 			let n = base;
 			for (let i = 1; used.has(n) && used.get(n) !== id; i++) {
 				n = base + '_' + i;

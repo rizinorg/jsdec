@@ -241,10 +241,14 @@ export default class SSA {
 		this.sp = context.sp;
 		this.stackArgs = !!context.stack_args;
 		this.lr = context.lr;
+		// the type of the returned value is not known
+		this.returnsUnknown = !!context.returnsUnknown;
 		this.ret = context.returnsVoid ? null : context.returned;
 		this.pc = context.pc;
 		// offset from the entry stack pointer => { name, isCopy } of the argument
 		this.params = context.params || new Map();
+		// offset of the top of the stack from the stack pointer (see arch.js)
+		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
 		this.isFunction = context.isFunction || (() => false);
 		// size of a stack slot in bytes
@@ -315,7 +319,36 @@ export default class SSA {
 		this.blocks.forEach(b => {
 			b.stmts = b.stmts.filter(s => s.kind !== 'live');
 		});
+		if (this.dropEntryReturns()) {
+			this.deadCode();
+		}
 		this.used = this.uses();
+	}
+
+	/**
+	 * When the type of the function is unknown, a return register which still has the value
+	 * it had at the start of the function is not a result. Returns true when something changed.
+	 */
+	dropEntryReturns() {
+		if (!this.returnsUnknown) {
+			return false;
+		}
+		let changed = false;
+		this.blocks.forEach(b => {
+			if (!b.term || b.term.kind !== 'return') {
+				return;
+			}
+			let x = b.term.x;
+			for (let i = 0; i < 16 && isVar(x) && !this.isEntryValue(x); i++) {
+				const def = this.defs.get(key(x.name, x.ver));
+				x = def && def.kind === 'assign' ? def.x : null;
+			}
+			if (x && isVar(x) && this.isEntryValue(x)) {
+				b.term.x = null;
+				changed = true;
+			}
+		});
+		return changed;
 	}
 
 	/**
