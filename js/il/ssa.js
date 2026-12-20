@@ -242,9 +242,11 @@ export default class SSA {
 		this.entry = entry;
 		this.printer = printer;
 		this.defs = new Map();
-		// stack and frame pointers: their memory is not the one of constant addresses.
-		this.stack = new Set([context.sp, context.bp].filter(x => !!x));
+		// stack pointer: its memory is not the one of constant addresses.
+		this.stack = new Set([context.sp].filter(x => !!x));
 		this.sp = context.sp;
+		this.args = new Set(context.args || []);
+		this.outputs = context.outputs || [];
 		this.stackArgs = !!context.stack_args;
 		this.lr = context.lr;
 		// the type of the returned value is not known
@@ -308,7 +310,7 @@ export default class SSA {
 			this.keepHiddenWrites();
 		}
 		this.simplify();
-		this.updateLive();
+		this.updateLive(false);
 		if (this.stackArguments()) {
 			this.simplify();
 		}
@@ -317,12 +319,14 @@ export default class SSA {
 		if (this.locals.promoted.size + this.locals.named.size > 0) {
 			this.construct();
 			this.simplify();
-			this.updateLive();
+			this.updateLive(false);
 		}
 		if (this.returns()) {
 			this.construct();
+			this.dropUnsetReturns();
 			this.simplify();
 		}
+		this.updateLive(true);
 		this.blocks.forEach(b => {
 			b.stmts = b.stmts.filter(s => s.kind !== 'live');
 		});
@@ -405,11 +409,12 @@ export default class SSA {
 	 * value they had at its start, and all of them when the jump stays in the function, goes
 	 * to another one or its destination is unknown (i.e. a call through a pointer).
 	 */
-	updateLive() {
+	updateLive(final = true) {
 		const isEntry = e => {
 			const def = this.defs.get(key(e.name, e.ver));
 			return e.ver === 0 || (!!def && def.kind === 'assign' && (!!def.isEntry || (isVar(def.x) && def.x.name === e.name && def.x.ver === 0)));
 		};
+		const returnRegs = new Set([this.ret].concat(this.outputs).filter(Boolean));
 		let changed = false;
 		this.blocks.forEach(b => {
 			const live = b.stmts.find(s => s.kind === 'live');
@@ -419,7 +424,15 @@ export default class SSA {
 			const dst = b.term.kind === 'tail' ? b.term.target : b.term.x;
 			// 0 is a relocation which is not resolved
 			const isOutside = dst.op === 'bitv' && dst.value !== 0n && !this.blocks.has(dst.value) && !this.isFunction(dst.value);
-			const uses = isOutside ? live.uses.filter(e => !isEntry(e)) : [];
+			let uses;
+			if (isOutside) {
+				uses = live.uses.filter(e => !isEntry(e));
+			} else if (!final && b.term.kind === 'goto' && this.lr && returnRegs.size) {
+				// indirect jump may turn into a return after stack promotion (i.e. restored lr).
+				uses = live.uses.filter(e => returnRegs.has(e.name));
+			} else {
+				uses = [];
+			}
 			if (uses.length === live.uses.length) {
 				return;
 			}
@@ -459,7 +472,13 @@ export default class SSA {
 		let changed = false;
 		this.blocks.forEach(b => {
 			if (b.term && b.term.kind === 'goto' && returnAddress(b.term.x)) {
-				b.term = { kind: 'return', x: this.ret ? { op: 'var', name: this.ret, kind: 'global' } : null, op: b.term.op };
+				b.term = {
+					kind: 'return',
+					x: this.ret ? { op: 'var', name: this.ret, kind: 'global' } : null,
+					outputs: this.outputs.map(name => ({ op: 'var', name, kind: 'global' })),
+					op: b.term.op,
+				};
+				b.stmts = b.stmts.filter(s => s.kind !== 'live');
 				changed = true;
 			}
 		});
@@ -561,6 +580,8 @@ export default class SSA {
 				const sp = decompose(call.sp);
 				// latest store of each slot before the call
 				const found = new Map();
+				const blocked = new Set();
+				const slotBits = Number(slot) * 8;
 				for (let k = c - 1; k >= 0; k--) {
 					const s = stmts[k];
 					if (s.kind === 'call' || s.kind === 'effect') {
@@ -569,13 +590,25 @@ export default class SSA {
 					if (s.kind !== 'store') {
 						continue;
 					}
-					const delta = decompose(s.key).offset - sp.offset;
-					if (!this.isRelativeTo(s.key, sp) || delta < 0n || delta % slot !== 0n) {
+					const d = decompose(s.key);
+					const delta = d.offset - sp.offset;
+					const bits = s.bits || 8;
+					if (this.isRelativeTo(s.key, sp) && delta >= 0n && delta % slot === 0n && bits === slotBits) {
+						const index = Number(delta / slot);
+						if (index < 16 && !found.has(index) && !blocked.has(index)) {
+							found.set(index, k);
+						}
 						continue;
 					}
-					const index = Number(delta / slot);
-					if (index < 16 && !found.has(index)) {
-						found.set(index, k);
+					// an unaligned, wider, or aliasing store invalidates overlapping argument slots.
+					const store = { key: s.key, bits };
+					for (let index = 0; index < 16; index++) {
+						if (!found.has(index) && !blocked.has(index)) {
+							const slotKey = { op: 'add', x: call.sp, y: { op: 'bitv', bits: slotBits, value: BigInt(index) * slot } };
+							if (this.mayAlias({ key: slotKey, bits: slotBits }, store)) {
+								blocked.add(index);
+							}
+						}
 					}
 				}
 				let count = call.stack.count;
@@ -597,7 +630,17 @@ export default class SSA {
 						break;
 					}
 					args.push(stmts[k].value);
-					removed.push(stmts[k]);
+					const slotStore = { key: stmts[k].key, bits: stmts[k].bits || 8 };
+					let readBeforeCall = false;
+					for (let m = k + 1; m < c; m++) {
+						if (roots(stmts[m]).some(([o, field]) => loads(o[field]).some(l => this.mayAlias(l, slotStore)))) {
+							readBeforeCall = true;
+							break;
+						}
+					}
+					if (!readBeforeCall) {
+						removed.push(stmts[k]);
+					}
 				}
 				call.args = call.args.concat(args);
 				call.sp = null;
@@ -764,7 +807,9 @@ export default class SSA {
 					}
 					placed.add(y);
 					// the entry block gets also the value set by the caller (version 0).
-					const args = y === this.entry ? [[null, { op: 'var', name, kind: 'global', ver: 0 }]] : [];
+					const bits = this.printer.regs.get(name);
+					const entryArg = bits ? { op: 'var', name, kind: 'global', ver: 0, bits } : { op: 'var', name, kind: 'global', ver: 0 };
+					const args = y === this.entry ? [[null, entryArg]] : [];
 					this.blocks.get(y).phis.push({ kind: 'phi', name, args: new Map(args), vers: {} });
 					if (!defined.has(y)) {
 						work.push(y);
@@ -793,13 +838,18 @@ export default class SSA {
 			stmt.vers[name] = ver;
 			this.defs.set(key(name, ver), stmt);
 		};
+		const widthOf = (name, ver) => {
+			const def = this.defs.get(key(name, ver));
+			if (def && def.kind === 'assign' && def.bits) {
+				return def.bits;
+			}
+			return this.printer.regs.get(name);
+		};
 		const use = node => {
 			node.ver = top(node.name);
-			const def = this.defs.get(key(node.name, node.ver));
-			if (def && def.kind === 'assign' && def.bits) {
-				node.bits = def.bits;
-			} else if (!node.bits && this.printer.regs.has(node.name)) {
-				node.bits = this.printer.regs.get(node.name);
+			const bits = widthOf(node.name, node.ver);
+			if (bits) {
+				node.bits = bits;
 			}
 		};
 		const renameUses = s => roots(s).forEach(([o, k]) => visit(o[k], use));
@@ -822,7 +872,13 @@ export default class SSA {
 			renameUses(block.term);
 			for (const succ of this.succs.get(item.block)) {
 				this.blocks.get(succ).phis.forEach(phi => {
-					phi.args.set(item.block, { op: 'var', name: phi.name, kind: 'global', ver: top(phi.name) });
+					const ver = top(phi.name);
+					const bits = widthOf(phi.name, ver);
+					const arg = { op: 'var', name: phi.name, kind: 'global', ver };
+					if (bits) {
+						arg.bits = bits;
+					}
+					phi.args.set(item.block, arg);
 				});
 			}
 			work.push({ enter: false, pushed });
@@ -1047,7 +1103,7 @@ export default class SSA {
 			if (e.op === 'ite') {
 				return value(e.x) && value(e.y);
 			}
-			return isVar(e) && e.bits === node.bits ? this.fitsIn(e, bits, isSigned, seen) : Fold.fitsIn(e, bits, isSigned);
+			return isVar(e) && !!node.bits && e.bits === node.bits ? this.fitsIn(e, bits, isSigned, seen) : Fold.fitsIn(e, bits, isSigned);
 		};
 		return value(def.x);
 	}
@@ -1186,8 +1242,15 @@ export default class SSA {
 		const clobbers = s => s !== null && (defsOf(s).some(name => read.has(name)) || (memory.length > 0 && this.clobbersMemory(s, memory)));
 		const source = this.blocks.get(from).stmts;
 		const target = this.blocks.get(to);
-		if (source.slice(i + 1).some(clobbers) || target.stmts.slice(0, j).some(clobbers)) {
-			return false;
+		for (let k = i + 1; k < source.length; k++) {
+			if (clobbers(source[k])) {
+				return false;
+			}
+		}
+		for (let k = 0; k < j; k++) {
+			if (clobbers(target.stmts[k])) {
+				return false;
+			}
 		}
 		if ((target.phis || []).some(p => read.has(p.name))) {
 			return false;

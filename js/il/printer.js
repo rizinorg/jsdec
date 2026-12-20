@@ -143,8 +143,16 @@ export default class ILPrinter {
 				return 8;
 			case 'addrof':
 				return e.bits;
-			case 'append':
-				return this.width(e.x) + this.width(e.y);
+			case 'float':
+			case 'fconvert':
+			case 'fcast_float':
+			case 'fcast_sfloat':
+				return Floats.bitsOf(e) || 0;
+			case 'append': {
+				const high = this.width(e.x);
+				const low = this.width(e.y);
+				return high && low ? high + low : 0;
+			}
 			case 'ite':
 				return this.width(e.x) || this.width(e.y);
 			case 'let':
@@ -152,6 +160,10 @@ export default class ILPrinter {
 			default:
 				return this.width(e.x);
 		}
+	}
+
+	isSignFill(e) {
+		return !!e && !!e.fill && e.fill.op === 'msb' && Fold.equal(e.fill.x, e.x);
 	}
 
 	/**
@@ -174,13 +186,17 @@ export default class ILPrinter {
 				if (this.width(e.x) === e.bits) {
 					return this.ctype(e.x);
 				}
-				return e.fill && e.fill.op === 'msb' && this.width(e.x) < e.bits ? asSigned : asUnsigned;
+				return this.isSignFill(e) && this.width(e.x) < e.bits ? asSigned : asUnsigned;
 			case 'sdiv':
 			case 'smod':
 				return asSigned;
 			case 'shiftr': {
 				if (e.fill && e.fill.op !== 'b0') {
-					return e.fill.op === 'msb' ? asSigned : asUnsigned;
+					if (this.isSignFill(e)) {
+						return asSigned;
+					}
+					// filledShift uses ~((uintN_t)~x >> y) for non-constant y, setting upper bits on small widths.
+					return small && e.y && e.y.op !== 'bitv' ? { signed: true, bits, value: DIRTY } : asUnsigned;
 				}
 				// the result has the type of the operand, i.e. (c ? 2 : 4) >> 1 is an int
 				const t = this.ctype(e.x);
@@ -297,7 +313,15 @@ export default class ILPrinter {
 	 */
 	node(e) {
 		const primary = s => ({ s: cat(s), p: P.primary });
-		const unary = (op, x) => ({ s: cat(op, this.wrap(x, P.unary, false)), p: P.unary });
+		const unary = (op, x) => {
+			if ((op === '-' || op === '~') && this.width(x) === 64 && this.ctype(x).bits < 64) {
+				return { s: cat(op, this.castTo(uint(64)), this.wrap(x, P.unary, false)), p: P.unary };
+			}
+			if (op === '-' && x && (x.op === 'neg' || (x.op === 'float' && (Floats.literal(x) || '').startsWith('-')))) {
+				return { s: cat('-(', this.node(x).s, ')'), p: P.unary };
+			}
+			return { s: cat(op, this.wrap(x, P.unary, false)), p: P.unary };
+		};
 		if (!e) {
 			return primary(tok(K.comment, '/* null */'));
 		}
@@ -469,7 +493,7 @@ export default class ILPrinter {
 				}
 				e = e.x;
 			}
-			if (e && e.op === 'cast' && e.bits === bits && e.fill && e.fill.op === 'msb' && this.width(e.x) < bits) {
+			if (e && e.op === 'cast' && e.bits === bits && this.isSignFill(e) && this.width(e.x) < bits) {
 				// already signed
 				return this.expr(e);
 			}
@@ -501,12 +525,12 @@ export default class ILPrinter {
 			// a small constant is an int
 			left = cat(this.castTo(uint(size)), this.wrap(e.x, P.unary, false));
 		}
-		if (operator === '>>' && fill && fill.op === 'msb') {
+		if (operator === '>>' && this.isSignFill(e)) {
 			left = cat(this.castTo(size ? sint(size) : 'signed'), this.wrap(e.x, P.unary, false));
 		} else if (fill && fill.op !== 'b0') {
 			return this.filledShift(e, operator);
 		}
-		return { s: cat(left, ' ' + operator + ' ', this.wrap(e.y, P.shift + 1, true)), p: P.shift, binary: true };
+		return { s: cat(left, ' ' + operator + ' ', this.unsigned(e.y, P.shift + 1, true)), p: P.shift, binary: true };
 	}
 
 	/**
@@ -554,7 +578,10 @@ export default class ILPrinter {
 			// same width: the cast does nothing.
 			return this.node(e.x);
 		}
-		if (!fill || fill.op === 'b0' || e.bits === 1 || from > e.bits) {
+		if (e.bits === 1) {
+			return { s: cat(this.wrap(e.x, P.band, true), ' & ', this.number('1')), p: P.band, binary: true };
+		}
+		if (!fill || fill.op === 'b0' || from > e.bits) {
 			const shift = e.x.op === 'shiftr' && e.x.fill && e.x.fill.op === 'b0' && e.x.y.op === 'bitv';
 			if (shift && e.x.y.value + BigInt(e.bits) <= BigInt(from)) {
 				// the bits shifted in are cut, so the sign does not matter: (uint32_t)((int64_t)x >> 32)
@@ -563,7 +590,7 @@ export default class ILPrinter {
 			const x = from < e.bits ? this.unsigned(e.x, P.unary, false) : this.wrap(e.x, P.unary, false);
 			return { s: cat(this.castTo(uint(e.bits)), x), p: P.unary };
 		}
-		if (fill.op === 'msb') {
+		if (this.isSignFill(e)) {
 			const value = this.signExtended(e);
 			// the small integers are always promoted to int, which extends the sign.
 			const promoted = e.bits <= 32 && (from === 8 || from === 16);
@@ -590,7 +617,7 @@ export default class ILPrinter {
 	 */
 	assigned(e, bits) {
 		const from = e && e.op === 'cast' ? this.width(e.x) : 0;
-		if (from >= 8 && from < e.bits && e.bits === bits && e.fill && e.fill.op === 'msb') {
+		if (from >= 8 && from < e.bits && e.bits === bits && this.isSignFill(e)) {
 			return this.signExtended(e);
 		}
 		return this.expr(e);

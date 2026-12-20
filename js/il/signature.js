@@ -50,14 +50,18 @@ export default class Signature {
 			if (a.is_pointer && a.reg) {
 				a.bits = size;
 			}
-			// an integer larger than a register uses more of them: these and the next ones are unknown.
-			isKnown = isKnown && (!a.reg || a.bits <= size);
-			if (!isKnown) {
-				a.reg = null;
-			}
 			if (a.reg && !a.exact && a.bits !== size && isType(size)) {
-				// the type is a guess: it cannot cut the value of the register.
+				// the type is a guess: it cannot cut or exceed the value of the register.
 				Object.assign(a, { before: uint(size) + ' ', after: '', bits: size, is_signed: false });
+			}
+			if (this.known) {
+				// an integer larger than a register uses more of them: these and the next ones are unknown.
+				isKnown = isKnown && (!a.reg || a.bits <= size);
+				if (!isKnown) {
+					a.reg = null;
+				}
+			} else if (a.reg && a.bits > size) {
+				a.reg = null;
 			}
 			return a;
 		});

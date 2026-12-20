@@ -44,7 +44,7 @@ function buildCfg(flowGraph, entry) {
             name: n.address, address: n.address, cond,
             t: cond ? n.jump : null, f: cond ? n.fail : null,
             succs, preds: [], terminates: !!n.terminates,
-            duplicate: !!n.duplicate && !succs.length,
+            duplicate: !!n.duplicate && !succs.length && !!n.terminates,
             empty: !!n.empty && !n.terminates,
         });
     }
@@ -114,18 +114,32 @@ function computeIdom(entry, succsOf, predsOf) {
             if (nd !== null && idom.get(n) !== nd) { idom.set(n, nd); changed = true; }
         }
     }
-    return { idom, idx };
+    const children = new Map(rpo.map(n => [n, []]));
+    for (const [n, p] of idom) {
+        if (n !== entry && children.has(p)) {children.get(p).push(n);}
+    }
+    const tin = new Map(), tout = new Map();
+    let timer = 0;
+    const walk = [[entry, 0]];
+    tin.set(entry, timer++);
+    while (walk.length) {
+        const top = walk[walk.length - 1];
+        const kids = children.get(top[0]);
+        if (top[1] < kids.length) {
+            const c = kids[top[1]++];
+            tin.set(c, timer++);
+            walk.push([c, 0]);
+        } else {
+            tout.set(top[0], timer++);
+            walk.pop();
+        }
+    }
+    return { idom, idx, tin, tout };
 }
 
-function dominates(idom, idx, a, b) {
-    const ai = idx.get(a);
-    for (let x = b; ;) {
-        if (x === a) { return true; }
-        if (idx.get(x) < ai) { return false; }
-        const p = idom.get(x);
-        if (p === undefined || p === x) { return false; }
-        x = p;
-    }
+function dominates(dom, a, b) {
+    const ta = dom.tin.get(a), tb = dom.tin.get(b);
+    return ta !== undefined && tb !== undefined && ta <= tb && dom.tout.get(b) <= dom.tout.get(a);
 }
 
 function analyse(cfg) {
@@ -150,7 +164,7 @@ function analyse(cfg) {
     const loops = new Map();
     for (const n of info.values()) {
         for (const s of n.succs) {
-            if (!dominates(dom.idom, dom.idx, s, n.name)) {continue;} // not a back edge
+            if (!dominates(dom, s, n.name)) {continue;} // not a back edge
             let L = loops.get(s);
             if (!L) {loops.set(s, L = { header: s, latches: [], body: new Set([s]), exits: new Map() });}
             L.latches.push(n.name);
@@ -203,6 +217,12 @@ function exprSize(e) {
     }
 }
 
+function popcount(x) {
+    let c = 0;
+    for (; x; x &= x - 1) {c++;}
+    return c;
+}
+
 // minterms: ints, bit i set <=> variable i is true. Returns chosen prime implicants.
 function minimize(minterms) {
     let cur = new Map(minterms.map(m => [m + '/0', { bits: m, dc: 0 }]));
@@ -211,15 +231,31 @@ function minimize(minterms) {
         const list = [...cur.values()];
         const used = new Array(list.length).fill(false);
         const next = new Map();
+        const groups = new Map();
         for (let i = 0; i < list.length; i++) {
-            for (let j = i + 1; j < list.length; j++) {
-                const a = list[i], b = list[j];
-                if (a.dc !== b.dc) {continue;}
-                const diff = a.bits ^ b.bits;
-                if (diff === 0 || (diff & (diff - 1)) !== 0) {continue;} // must differ in exactly one bit
-                const t = { bits: a.bits & ~diff, dc: a.dc | diff };
-                next.set(t.bits + '/' + t.dc, t);
-                used[i] = used[j] = true;
+            const t = list[i];
+            let byPop = groups.get(t.dc);
+            if (!byPop) { groups.set(t.dc, byPop = new Map()); }
+            const pc = popcount(t.bits);
+            let bucket = byPop.get(pc);
+            if (!bucket) { byPop.set(pc, bucket = []); }
+            bucket.push(i);
+        }
+        for (const byPop of groups.values()) {
+            for (const [pc, bucketA] of byPop) {
+                const bucketB = byPop.get(pc + 1);
+                if (!bucketB) {continue;}
+                for (const i of bucketA) {
+                    const a = list[i];
+                    for (const j of bucketB) {
+                        const b = list[j];
+                        const diff = a.bits ^ b.bits;
+                        if ((diff & (diff - 1)) !== 0) {continue;} // must differ in exactly one bit
+                        const t = { bits: a.bits & ~diff, dc: a.dc | diff };
+                        next.set(t.bits + '/' + t.dc, t);
+                        used[i] = used[j] = true;
+                    }
+                }
             }
         }
         list.forEach((t, i) => { if (!used[i]) {primes.push(t);} });
@@ -279,7 +315,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
     const { loops, innermost, ipdom, rpo } = analyse(cfg);
     const emitted = new Set();
 
-    const block = n => ({ type: 'block', name: n, address: info.get(n).address, terminates: info.get(n).terminates });
+    const block = n => ({ type: 'block', name: n, address: info.get(n).address, terminates: info.get(n).terminates, empty: info.get(n).empty });
 
     // jump to a block which is (or will be) somewhere else: the short returns are copied instead.
     const jumpTo = n => (info.get(n).duplicate ? block(n) : { type: 'goto', target: n });
@@ -341,7 +377,14 @@ function buildAst(flowGraph, entry, targets = new Set()) {
         return byExit;
     }
 
-    const exprFor = (snap, exit) => implicantsToExpr(minimize(snap.byExit.get(exit) || []), snap.nodes);
+    const exprFor = (snap, exit) => {
+        const list = snap.byExit.get(exit) || [];
+        if (snap.byExit.size === 2 && list.length > (1 << (snap.nodes.length - 1))) {
+            const other = [...snap.byExit.keys()].find(k => k !== exit);
+            return mkNot(implicantsToExpr(minimize(snap.byExit.get(other) || []), snap.nodes));
+        }
+        return implicantsToExpr(minimize(list), snap.nodes);
+    };
 
     // largest cluster that has exactly two exits (and passes `accept`)
     function bestSnapshot(start, loop, accept) {
@@ -412,7 +455,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
         return { stmt: { type: 'while', entry: H, cond: exprFor({ nodes: snap.nodes, byExit }, H), body: [] }, follow: snap.exits[0] };
     }
 
-    function structureLoop(L, loopStack) {
+    function structureLoop(L, loopStack, depth = 0) {
         const H = L.header;
         const wait = waitLoop(L);
         if (wait) {return wait;}
@@ -425,13 +468,13 @@ function buildAst(flowGraph, entry, targets = new Set()) {
             const follow = snap.exits.find(e => !L.body.has(e));
             snap.nodes.forEach(n => emitted.add(n));
             const cond = exprFor(snap, bodyEntry);
-            const body = seq(bodyEntry, H, [...loopStack, { header: H, follow, loop: L }], false);
+            const body = seq(bodyEntry, H, [...loopStack, { header: H, follow, loop: L }], false, depth + 1);
             return { stmt: { type: 'while', entry: H, cond, body }, follow };
         }
 
         // otherwise: generic loop with explicit break/continue, then pattern-match do-while
         const follow = chooseFollow(L);
-        const body = seq(H, null, [...loopStack, { header: H, follow, loop: L }], true);
+        const body = seq(H, null, [...loopStack, { header: H, follow, loop: L }], true, depth + 1);
         return { stmt: finishLoop(body, H), follow };
     }
 
@@ -440,14 +483,29 @@ function buildAst(flowGraph, entry, targets = new Set()) {
     const isJump = s => ['break', 'continue', 'goto', 'return'].includes(s.type) || (s.type === 'block' && s.terminates);
     const endsWithJump = list => list.length && isJump(list[list.length - 1]);
 
-    function structureIf(n, next, loopStack) {
+    const MAX_DEPTH = 48;
+
+    function branchJump(target, loopStack) {
+        if (target === null || target === undefined) {
+            return { type: 'return' };
+        }
+        const top = loopStack.length - 1;
+        for (let k = top; k >= 0; k--) {
+            const d = loopStack[k];
+            if (target === d.header) { return k === top ? { type: 'continue' } : { type: 'goto', target }; }
+            if (target === d.follow) { return k === top ? { type: 'break' } : jumpTo(target); }
+        }
+        return jumpTo(target);
+    }
+
+    function structureIf(n, next, loopStack, depth) {
         const cur = loopStack[loopStack.length - 1];
         const snap = bestSnapshot(n, innermost.get(n), null);
         if (!snap) {
             // a block which jumps to itself within a larger loop: only one exit is left.
             emitted.add(n);
             const i = info.get(n);
-            const then = seq(i.t, i.f, loopStack, false);
+            const then = seq(i.t, i.f, loopStack, false, depth + 1);
             return { stmt: { type: 'if', entry: n, cond: { type: 'cond', block: n }, then, else: [] }, after: i.f };
         }
         snap.nodes.forEach(x => emitted.add(x));
@@ -460,18 +518,32 @@ function buildAst(flowGraph, entry, targets = new Set()) {
         const fall = usable ? j : next;
 
         const [A, B] = snap.exits;
-        const eA = exprFor(snap, A), eB = exprFor(snap, B);
+        const eA = exprFor(snap, A), eB = mkNot(eA);
         let thenExit, elseExit, cond;
         if (A === fall && B !== fall) { thenExit = B; elseExit = A; cond = eB; }
         else if (B === fall && A !== fall) { thenExit = A; elseExit = B; cond = eA; }
         else if (exprSize(eB) < exprSize(eA)) { thenExit = B; elseExit = A; cond = eB; }
         else { thenExit = A; elseExit = B; cond = eA; }
 
-        let thenBody = seq(thenExit, fall, loopStack, false);
+        // flatten `if (c) continue;` inside a loop instead of nesting the remainder of the loop body.
+        if (!usable && cur && elseExit === cur.header && thenExit !== cur.header && fall === cur.header) {
+            return { stmt: { type: 'if', entry: n, cond: mkNot(cond), then: [{ type: 'continue' }], else: [] }, after: thenExit };
+        }
+        // cap recursion depth on huge flat guard chains (e.g. thousands of sequential test-and-fail blocks).
+        if (depth >= MAX_DEPTH) {
+            if (elseExit === fall && thenExit !== fall) {
+                return { stmt: { type: 'if', entry: n, cond: mkNot(cond), then: [branchJump(fall, loopStack)], else: [] }, after: thenExit };
+            }
+            if (thenExit !== fall && elseExit !== fall) {
+                return { stmt: { type: 'if', entry: n, cond, then: [branchJump(thenExit, loopStack)], else: [] }, after: elseExit };
+            }
+        }
+
+        let thenBody = seq(thenExit, fall, loopStack, false, depth + 1);
         if (!usable && endsWithJump(thenBody)) {
             return { stmt: { type: 'if', entry: n, cond, then: thenBody, else: [] }, after: elseExit };
         }
-        let elseBody = seq(elseExit, fall, loopStack, false);
+        let elseBody = seq(elseExit, fall, loopStack, false, depth + 1);
         if (!thenBody.length && elseBody.length) { [thenBody, elseBody] = [elseBody, thenBody]; cond = mkNot(cond); }
         return { stmt: { type: 'if', entry: n, cond, then: thenBody, else: elseBody }, after: usable ? j : null };
     }
@@ -479,7 +551,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
     /* ---- sequences ---- */
 
     // `next` = the block control naturally falls into after this sequence (so no statement is emitted for it)
-    function seq(n, next, loopStack, loopEntry) {
+    function seq(n, next, loopStack, loopEntry, depth = 0) {
         const out = [];
         let first = true;
         while (n !== null && n !== undefined) {
@@ -499,7 +571,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
                 if (emitted.has(n)) { out.push(jumpTo(n)); break; }
                 const L = loops.get(n);
                 if (L) {
-                    const r = structureLoop(L, loopStack);
+                    const r = structureLoop(L, loopStack, depth);
                     out.push(r.stmt);
                     n = r.follow;
                     continue;
@@ -519,7 +591,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
                 }
                 break;
             }
-            const r = structureIf(n, next, loopStack);
+            const r = structureIf(n, next, loopStack, depth);
             out.push(r.stmt);
             if (r.after === null) {break;}
             n = r.after;
@@ -553,10 +625,17 @@ function buildAst(flowGraph, entry, targets = new Set()) {
         return out;
     }
 
-    // true when a goto of the list (or a jump from outside of the graph) needs the label of the node.
-    function isTarget(stmts, node) {
-        return targets.has(node) || stmts.some(s => (s.type === 'goto' && s.target === node) ||
-            [s.then, s.else, s.body].some(list => list && isTarget(list, node)));
+    // counts goto references per target (plus external targets) for O(1) isTarget checks.
+    function countTargets(stmts, counts) {
+        for (const s of stmts) {
+            if (s.type === 'goto') {
+                counts.set(s.target, (counts.get(s.target) || 0) + 1);
+            } else {
+                if (s.then) {countTargets(s.then, counts);}
+                if (s.else) {countTargets(s.else, counts);}
+                if (s.body) {countTargets(s.body, counts);}
+            }
+        }
     }
 
     // node where the statement begins, or null.
@@ -583,20 +662,24 @@ function buildAst(flowGraph, entry, targets = new Set()) {
      *   if (c) { goto X; } rest; X: ... -> if (!c) { rest; } X: ...
      * `follow` = the nodes executed after the list (more than one when the first ones are empty).
      */
-    function dropJumps(stmts, follow, root) {
+    function dropJumps(stmts, follow, gotoCounts) {
+        const isTargeted = node => targets.has(node) || (gotoCounts.get(node) || 0) > 0;
+        const dropGoto = target => gotoCounts.set(target, (gotoCounts.get(target) || 0) - 1);
         for (let k = stmts.length - 1; k >= 0; k--) {
             const s = stmts[k];
             const next = nodesAt(stmts, k + 1, follow);
             if (s.type === 'goto' && next.includes(s.target)) {
+                dropGoto(s.target);
                 stmts.splice(k, 1);
             } else if (s.type === 'if') {
-                dropJumps(s.then, next, root);
-                dropJumps(s.else, next, root);
+                dropJumps(s.then, next, gotoCounts);
+                dropJumps(s.else, next, gotoCounts);
                 if (!s.else.length && s.then.length === 1 && s.then[0].type === 'goto') {
                     const target = s.then[0].target;
                     let end = stmts.findIndex((x, i) => i > k + 1 && nodeOf(x) === target);
                     end = end < 0 && follow.includes(target) ? stmts.length : end;
                     if (end > 0) {
+                        dropGoto(target);
                         s.then = stmts.splice(k + 1, end - k - 1);
                         s.cond = mkNot(s.cond);
                         continue;
@@ -604,19 +687,21 @@ function buildAst(flowGraph, entry, targets = new Set()) {
                 }
                 if (!s.then.length && s.else.length) {
                     [s.then, s.else, s.cond] = [s.else, s.then, mkNot(s.cond)];
-                } else if (!s.then.length && !isTarget(root, s.entry)) {
+                } else if (!s.then.length && !isTargeted(s.entry)) {
                     // both sides only went to the next statement
                     stmts.splice(k, 1);
                 }
             } else if (s.body) {
                 // the end of a loop goes back to its start
-                dropJumps(s.body, [], root);
+                dropJumps(s.body, [], gotoCounts);
             }
         }
     }
 
-    const ast = normalize(seq(cfg.entry, null, [], false));
-    dropJumps(ast, [], ast);
+    const ast = normalize(seq(cfg.entry, null, [], false, 0));
+    const gotoCounts = new Map();
+    countTargets(ast, gotoCounts);
+    dropJumps(ast, [], gotoCounts);
     return ast;
 }
 
@@ -756,7 +841,7 @@ function simulateCfg(flowGraph, entry, salt, limit) {
     while (trace.length < limit && steps++ < 20000) {
         const i = cfg.info.get(n);
         if (!i.cond) {
-            trace.push(n); tick++;
+            if (!i.empty) {trace.push(n); tick++;}
             if (!i.succs.length) {return { trace, done: true };}
             n = i.succs[0];
         } else {
@@ -785,7 +870,7 @@ function simulateAst(ast, salt, limit) {
         for (const s of list) {
             if (steps++ > 20000) {throw LIMIT;}
             switch (s.type) {
-                case 'block': trace.push(s.name); tick++; if (trace.length >= limit) {throw LIMIT;} if (s.terminates) {return 'return';} break;
+                case 'block': if (!s.empty) {trace.push(s.name); tick++; if (trace.length >= limit) {throw LIMIT;}} if (s.terminates) {return 'return';} break;
                 case 'break': return 'break';
                 case 'continue': return 'continue';
                 case 'return': return 'return';
@@ -807,7 +892,7 @@ function verify(flowGraph, entry, ast, runs = 2000, limit = 80) {
         const a = simulateCfg(flowGraph, entry, salt, limit);
         const b = simulateAst(ast, salt, limit);
         const m = Math.min(a.trace.length, b.trace.length);
-        let ok = a.trace.slice(0, m).every((x, i) => x === b.trace[i]);
+        let ok = a.done === b.done && a.trace.slice(0, m).every((x, i) => x === b.trace[i]);
         if (a.done && b.done) {ok = ok && a.trace.length === b.trace.length;}
         if (!ok) {return { ok: false, salt, cfg: a.trace, ast: b.trace };}
     }

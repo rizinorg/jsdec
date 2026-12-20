@@ -120,7 +120,8 @@ export default class StackVariables {
 	// optimistic propagation of the offsets through the assignments and the phis.
 	propagate() {
 		const defs = Array.from(this.ssa.defs.entries());
-		for (let round = 0, changed = true; changed && round < 64; round++) {
+		let changed = true;
+		for (let round = 0; changed && round < 64; round++) {
 			changed = false;
 			for (const [k, s] of defs) {
 				let value;
@@ -151,7 +152,15 @@ export default class StackVariables {
 				}
 			}
 		}
-		this.offsets.forEach((v, k) => v === undefined && this.offsets.set(k, BOTTOM));
+		if (changed) {
+			return false;
+		}
+		for (const [k] of defs) {
+			if (!this.offsets.has(k)) {
+				this.offsets.set(k, BOTTOM);
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -185,6 +194,19 @@ export default class StackVariables {
 			});
 		for (const a of this.ssa.rpo) {
 			const block = this.ssa.blocks.get(a);
+			// stack addresses merged into a non-constant phi (i.e. p = cond ? &x : &y or loop pointer) escape.
+			for (const phi of block.phis) {
+				const phiOff = this.offsets.get(key(phi.name, phi.vers[phi.name]));
+				if (phiOff) {
+					continue;
+				}
+				for (const arg of phi.args.values()) {
+					const at = this.offset(arg);
+					if (at && arg.name !== this.sp) {
+						this.escapes.push({ at, parent: null, k: null });
+					}
+				}
+			}
 			const stmts = block.stmts.concat(block.term ? [block.term] : []);
 			for (const s of stmts) {
 				if (s.kind === 'live') {
@@ -192,7 +214,7 @@ export default class StackVariables {
 					continue;
 				}
 				if (s.kind === 'effect') {
-					if (s.uses.some(stackish) || s.uses.some(u => u.name === this.sp)) {
+					if (!s.il || s.uses.some(stackish) || s.uses.some(u => u.name === this.sp)) {
 						return false;
 					}
 					if (s.cond) {
@@ -253,13 +275,17 @@ export default class StackVariables {
 			const v = a.store.value && a.store.value.op === 'cast' ? a.store.value.x : a.store.value;
 			if (isVar(v) && v.ver === 0 && v.name !== this.sp) {
 				slot.saved++;
+				if (this.ssa.args && this.ssa.args.has(v.name)) {
+					slot.isArgSave = true;
+				}
 			} else {
 				slot.other++;
 			}
 		});
 		const list = Array.from(slots.values());
 		list.forEach(s => {
-			s.size = BigInt(Math.max(...s.sizes) / 8);
+			s.maxBits = Math.max(...s.sizes);
+			s.size = BigInt(Math.ceil(s.maxBits / 8));
 			// the possible bytes, from the entry stack pointer
 			s.lo = s.off - this.slack(s.anchor);
 			s.hi = s.off + s.size;
@@ -268,12 +294,12 @@ export default class StackVariables {
 		const bad = new Set();
 		const escaped = new Set();
 		list.forEach(s => {
-			if (s.sizes.size !== 1 || Number(s.size) * 8 !== Math.max(...s.sizes) || list.some(o => o !== s && overlap(s, o))) {
+			if (s.sizes.size !== 1 || Number(s.size) * 8 !== s.maxBits || list.some(o => o !== s && overlap(s, o))) {
 				bad.add(s);
 			}
 		});
-		// escaping objects, as ranges of possible bytes
-		const saves = list.filter(s => s.saved > 0 && s.other < 1).map(s => s.lo);
+		// escaping objects, as ranges of possible bytes (exclude argument-register stores which can initialize struct fields)
+		const saves = list.filter(s => s.saved > 0 && s.other < 1 && !s.isArgSave).map(s => s.lo);
 		const starts = this.escapes.map(e => e.at.off - this.slack(e.at.anchor));
 		starts.forEach(start => {
 			const ends = starts.filter(x => x > start).concat(saves.filter(x => x > start), start < 0n ? [0n] : []);
@@ -345,8 +371,7 @@ export default class StackVariables {
 		if (!this.sp) {
 			return result;
 		}
-		this.propagate();
-		if (!this.collect()) {
+		if (!this.propagate() || !this.collect()) {
 			return result;
 		}
 		this.classify();
@@ -385,6 +410,9 @@ export default class StackVariables {
 			a.parent[a.k] = { op: 'var', name: slot.name, kind: 'local', bits };
 		});
 		this.escapes.forEach(e => {
+			if (!e.parent) {
+				return;
+			}
 			if (!e.slot) {
 				// only the address is known (i.e. a buffer): an array up to the next object.
 				result.named.set(e.name, { bits: 8, size: this.objectSize(e.at) });
@@ -397,7 +425,7 @@ export default class StackVariables {
 			if (def && def.kind === 'assign' && def.name === node.name) {
 				// a register holding the address (i.e. a hidden call argument): its assignment shows it.
 				def.x = address;
-			} else if (!def) {
+			} else if (!def || def.kind === 'phi') {
 				e.parent[e.k] = address;
 			}
 		});

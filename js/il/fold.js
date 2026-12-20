@@ -209,6 +209,64 @@ function uses(e, name) {
 	return count;
 }
 
+// free let-bound variable names occurring in e.
+function freeLets(e, bound = new Set(), out = new Set()) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'var' && e.kind === 'let') {
+		if (!bound.has(e.name)) {
+			out.add(e.name);
+		}
+		return out;
+	}
+	if (e.op === 'let') {
+		freeLets(e.x, bound, out);
+		const inner = new Set(bound);
+		inner.add(e.name);
+		freeLets(e.body, inner, out);
+		return out;
+	}
+	for (const k of Object.keys(e)) {
+		if (k !== 'op') {
+			freeLets(e[k], bound, out);
+		}
+	}
+	return out;
+}
+
+// true if substituting `name` inside `e` would place any var in `free` under a shadowing let.
+function wouldCapture(e, name, free, shadowed = new Set()) {
+	if (!e || typeof e !== 'object' || !free.size) {
+		return false;
+	}
+	if (e.op === 'var' && e.kind === 'let' && e.name === name) {
+		for (const f of free) {
+			if (shadowed.has(f)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (e.op === 'let') {
+		if (wouldCapture(e.x, name, free, shadowed)) {
+			return true;
+		}
+		if (e.name === name) {
+			return false;
+		}
+		const next = new Set(shadowed);
+		next.add(e.name);
+		return wouldCapture(e.body, name, free, next);
+	}
+	for (const k of Object.keys(e)) {
+		if (k !== 'op' && wouldCapture(e[k], name, free, shadowed)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // replaces the let bound variable with the value.
 function bind(e, name, value) {
 	if (!e || typeof e !== 'object') {
@@ -530,8 +588,11 @@ function signedRange(e) {
 		const max = mask(deepWidth(e.x) - 1);
 		return { min: -max - 1n, max };
 	} else if (e.op === 'sdiv' && isSignExtension(e.x)) {
-		// the only quotient which does not fit (INT_MIN / -1) is undefined in C, as for narrowDivision
-		return signedRange(e.x);
+		// (-2^(k-1)) / -1 = +2^(k-1) is well-defined when widened beyond k bits.
+		const r = signedRange(e.x);
+		const bits = deepWidth(e.x);
+		const lim = bits ? mask(bits - 1) : null;
+		return r ? { min: r.min, max: lim !== null && -r.min <= lim ? -r.min : r.max } : null;
 	} else if (e.op === 'smod') {
 		// not larger than the dividend, with the same sign
 		const x = signedRange(e.x);
@@ -691,8 +752,9 @@ function pure(e) {
 		const v = y.x;
 		const k = y.bits;
 		const shift = x.x;
-		const bits = width(v);
-		if (x.bits === k && (!bits || bits >= 2 * k) && equal(shift.x, v) && isConst(shift.y) && shift.y.value === BigInt(k)) {
+		const bits = deepWidth(v);
+		const zeroFill = !shift.fill || shift.fill.op === 'b0';
+		if (x.bits === k && (zeroFill || (bits && bits >= 2 * k)) && equal(shift.x, v) && isConst(shift.y) && shift.y.value === BigInt(k)) {
 			return pure({ op: 'cast', bits: 2 * k, fill: { op: 'b0' }, x: v });
 		}
 	}
@@ -899,8 +961,8 @@ function pure(e) {
 			return value === null || value === undefined ? n : bitv(value, bits);
 		}
 		case 'let':
-			// let bindings used at most once, or bound to constants/variables, are substituted.
-			if (isConst(x) || isBool(x) || (x && x.op === 'var') || uses(n.body, n.name) <= 1) {
+			// let bindings used at most once, or bound to constants/variables, are substituted (when capture-free).
+			if ((isConst(x) || isBool(x) || (x && x.op === 'var') || uses(n.body, n.name) <= 1) && !wouldCapture(n.body, n.name, freeLets(x))) {
 				return pure(bind(n.body, n.name, x));
 			}
 			return n;

@@ -386,7 +386,7 @@ export default class Lowering {
 			sp: this.stackArgs ? variable(this.sp) : null,
 			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
 			defs: this.clobbers.slice(),
-			rets: this.ret ? [this.ret] : [],
+			rets: this.ret && !(info && info.exact && info.ret && info.ret.is_void) ? [this.ret] : [],
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
 	}
@@ -519,14 +519,22 @@ export default class Lowering {
 		if (this.conditionalStore(e)) {
 			return true;
 		}
-		const values = this.branchValues(e);
+		const locals = new Set();
+		const values = this.branchValues(e, locals);
 		const order = values ? sequential(values) : null;
 		if (!order) {
 			return false;
 		}
 		order.forEach(name => {
 			const x = values.get(name);
-			this.push({ kind: 'assign', name, x, bits: this.printer.width(x) });
+			const bits = this.printer.width(x);
+			const local = locals.has(name);
+			if (local) {
+				this.printer.locals.set(name, bits);
+			} else {
+				this.defined.add(name);
+			}
+			this.push({ kind: 'assign', name, x, bits, local });
 		});
 		return true;
 	}
@@ -563,7 +571,7 @@ export default class Lowering {
 	 * included) or null when it does something else. The values are computed
 	 * from the variables before the branch: it is a parallel assignment.
 	 */
-	branchValues(e) {
+	branchValues(e, locals = new Set()) {
 		// the values set by one side; the later sets see the earlier ones (sequential composition).
 		const side = x => {
 			const values = new Map();
@@ -571,7 +579,10 @@ export default class Lowering {
 				if (s.op === 'nop' || s.op === 'empty') {
 					continue;
 				}
-				const inner = s.op === 'set' ? new Map([[s.name, s.x]]) : s.op === 'branch' ? this.branchValues(s) : null;
+				if (s.op === 'set' && s.local) {
+					locals.add(s.name);
+				}
+				const inner = s.op === 'set' ? new Map([[s.name, s.x]]) : s.op === 'branch' ? this.branchValues(s, locals) : null;
 				if (!inner) {
 					return null;
 				}
@@ -591,7 +602,7 @@ export default class Lowering {
 		const written = new Set([...t.keys(), ...f.keys()]);
 		const result = new Map();
 		for (const name of written) {
-			const keep = variable(name);
+			const keep = locals.has(name) ? { op: 'var', name, kind: 'local' } : variable(name);
 			result.set(name, Fold.pure({ op: 'ite', cond: clone(e.cond), x: clone(t.get(name) || keep), y: clone(f.get(name) || keep) }));
 		}
 		return result;

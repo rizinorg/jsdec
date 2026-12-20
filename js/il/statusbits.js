@@ -79,18 +79,18 @@ export default function statusBits(h, status, flags, width = 32) {
 			return toNumber(name);
 		}
 		const o = h.match(FIELD_READ, e);
-		if (o && !((o.mask << o.n) & FLAGS_MASK)) {
+		if (o && (o.n >= WIDTH || !((o.mask << o.n) & FLAGS_MASK))) {
 			// only the other bits
 			return e;
 		} else if (isStatus(e)) {
 			return whole();
 		} else if (e.op === 'is_zero' && h.reads(e.x).includes(status)) {
 			// status & (1 << n)
-			const bits = bitsOf(e.x).filter(b => !b || b.value !== 0n);
+			const bits = bitsOf(e.x, exprWidth(e.x)).filter(b => !b || b.value !== 0n);
 			if (bits.length === 1 && bits[0] && isFlag(bits[0])) {
 				return h.inv(condition(bits[0]));
 			}
-		} else if (e.op === 'logand' && h.reads(e).includes(status) && bitsOf(e).every(b => b && b.cond === undefined && !isFlag(b))) {
+		} else if (e.op === 'logand' && h.reads(e).includes(status) && bitsOf(e, exprWidth(e)).every(b => b && b.cond === undefined && !isFlag(b))) {
 			return e;
 		}
 		const n = {};
@@ -112,7 +112,10 @@ export default function statusBits(h, status, flags, width = 32) {
 			case 'bitv':
 				return { value: (e.value >> n) & 1n };
 			case 'lognot':
-				return e.x.op === 'bitv' ? { value: ((e.x.value >> n) & 1n) ^ 1n } : null;
+				if (e.x.op !== 'bitv') {
+					return null;
+				}
+				return n < BigInt(e.x.bits) ? { value: ((e.x.value >> n) & 1n) ^ 1n } : { value: 0n };
 			case 'cast':
 				if (n >= BigInt(e.bits)) {
 					return { value: 0n };
@@ -122,7 +125,13 @@ export default function statusBits(h, status, flags, width = 32) {
 				if (e.y.op !== 'bitv') {
 					return null;
 				}
-				return n < e.y.value ? { value: 0n } : bitOf(e.x, n - e.y.value);
+				if (n < e.y.value) {
+					if (!e.fill || e.fill.op === 'b0') {
+						return { value: 0n };
+					}
+					return e.fill.op === 'b1' ? { value: 1n } : { cond: e.fill };
+				}
+				return bitOf(e.x, n - e.y.value);
 			case 'shiftr':
 				return e.y.op === 'bitv' && (!e.fill || e.fill.op === 'b0') ? bitOf(e.x, n + e.y.value) : null;
 			case 'logand':
@@ -157,7 +166,32 @@ export default function statusBits(h, status, flags, width = 32) {
 		}
 	}
 
-	const bitsOf = e => Array.from({ length: width }, (_, n) => bitOf(e, BigInt(n)));
+	function exprWidth(e) {
+		if (!e || typeof e !== 'object') {
+			return width;
+		}
+		if (isStatus(e)) {
+			return width;
+		}
+		switch (e.op) {
+			case 'bitv':
+			case 'cast':
+			case 'loadw':
+				return e.bits;
+			case 'lognot':
+			case 'shiftl':
+			case 'shiftr':
+				return exprWidth(e.x);
+			case 'logand':
+			case 'logor':
+			case 'ite':
+				return Math.max(exprWidth(e.x), exprWidth(e.y));
+			default:
+				return width;
+		}
+	}
+
+	const bitsOf = (e, len = width) => Array.from({ length: Math.max(width, len) }, (_, n) => bitOf(e, BigInt(n)));
 	const isFlag = b => b.bit !== undefined && names.has(b.bit);
 
 	// the condition of a bit returned by bitOf
@@ -184,7 +218,16 @@ export default function statusBits(h, status, flags, width = 32) {
 	// true when an expression changes only the other bits: (status & mask) | x, or status & mask
 	function keepsFlags(e) {
 		const kept = e.op === 'logor' ? e.x : e;
-		return kept.op === 'logand' && isStatus(kept.x) && isNumber(kept.y) && (kept.y.value & FLAGS_MASK) === FLAGS_MASK;
+		if (kept.op !== 'logand' || !isStatus(kept.x) || !isNumber(kept.y) || (kept.y.value & FLAGS_MASK) !== FLAGS_MASK) {
+			return false;
+		}
+		if (e.op === 'logor') {
+			return [...names.keys()].every(n => {
+				const b = bitOf(e.y, n);
+				return !!b && b.value === 0n;
+			});
+		}
+		return true;
 	}
 
 	// sets the flags; the ones which need the old value of another flag are computed before.

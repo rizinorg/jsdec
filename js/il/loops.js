@@ -13,15 +13,31 @@
  */
 
 import Fold from './fold.js';
-import { flatten, replaceVars, writes } from './lower.js';
+import { clone, flatten, isVar, writes } from './lower.js';
 
 // a loop which needs more iterations is left as it is.
 const MAX_ITERATIONS = 256;
 
 const isConstant = e => !!e && (e.op === 'bitv' || e.op === 'b0' || e.op === 'b1');
+const varKey = (name, local) => (local ? 'L:' : 'G:') + name;
+
+function replaceScoped(e, values) {
+	if (!e || typeof e !== 'object' || !values.size) {
+		return e;
+	}
+	if (isVar(e)) {
+		const k = varKey(e.name, e.kind === 'local');
+		return values.has(k) ? clone(values.get(k)) : e;
+	}
+	const n = Array.isArray(e) ? [] : {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : replaceScoped(e[k], values);
+	});
+	return n;
+}
 
 /**
- * Runs the loop over the constants (name => value); returns the sets with the
+ * Runs the loop over the constants (scoped key => value); returns the sets with the
  * final values or null when something is not constant.
  */
 function run(loop, constants) {
@@ -32,19 +48,20 @@ function run(loop, constants) {
 		return null;
 	}
 	for (let i = 0; i < MAX_ITERATIONS; i++) {
-		const cond = Fold.pure(replaceVars(loop.cond, env));
+		const cond = Fold.pure(replaceScoped(loop.cond, env));
 		if (cond.op === 'b0') {
 			return Array.from(sets.values());
 		} else if (cond.op !== 'b1') {
 			return null;
 		}
 		for (const e of body) {
-			const x = Fold.pure(replaceVars(e.x, env));
+			const x = Fold.pure(replaceScoped(e.x, env));
 			if (!isConstant(x)) {
 				return null;
 			}
-			env.set(e.name, x);
-			sets.set(e.name, Object.assign({}, e, { x }));
+			const k = varKey(e.name, !!e.local);
+			env.set(k, x);
+			sets.set(k, Object.assign({}, e, { x }));
 		}
 	}
 	return null;
@@ -60,22 +77,25 @@ function merge(constants, t, f) {
 	});
 }
 
-// returns the effect without what was evaluated; constants (name => value) is updated.
+// returns the effect without what was evaluated; constants (scoped key => value) is updated.
 function visit(e, constants) {
 	switch (e.op) {
-		case 'seq':
-			return Object.assign({}, e, { list: e.list.flatMap(x => flatten(visit(x, constants))) });
+		case 'seq': {
+			const list = e.list.flatMap(x => flatten(visit(x, constants)));
+			return list.length ? Object.assign({}, e, { list }) : { op: 'nop' };
+		}
 		case 'set': {
-			const x = Fold.pure(replaceVars(e.x, constants));
+			const x = Fold.pure(replaceScoped(e.x, constants));
+			const k = varKey(e.name, !!e.local);
 			if (isConstant(x)) {
-				constants.set(e.name, x);
+				constants.set(k, x);
 			} else {
-				constants.delete(e.name);
+				constants.delete(k);
 			}
 			return e;
 		}
 		case 'branch': {
-			const cond = Fold.pure(replaceVars(e.cond, constants));
+			const cond = Fold.pure(replaceScoped(e.cond, constants));
 			if (cond.op === 'b1' || cond.op === 'b0') {
 				return visit(cond.op === 'b1' ? e.t : e.f, constants);
 			}
@@ -85,21 +105,24 @@ function visit(e, constants) {
 			return n;
 		}
 		case 'jmp': {
-			const dst = Fold.pure(replaceVars(e.dst, constants));
+			const dst = Fold.pure(replaceScoped(e.dst, constants));
 			return dst.op === 'bitv' ? Object.assign({}, e, { dst }) : e;
 		}
 		case 'repeat': {
 			const list = run(e, constants);
 			if (list) {
-				list.forEach(s => constants.set(s.name, s.x));
-				return { op: 'seq', list };
+				list.forEach(s => constants.set(varKey(s.name, !!s.local), s.x));
+				return list.length ? { op: 'seq', list } : { op: 'nop' };
 			}
 			break;
 		}
 		default:
 			break;
 	}
-	writes(e).forEach(name => constants.delete(name));
+	writes(e).forEach(name => {
+		constants.delete(varKey(name, false));
+		constants.delete(varKey(name, true));
+	});
 	return e;
 }
 

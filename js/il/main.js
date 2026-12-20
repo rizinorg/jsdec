@@ -155,7 +155,7 @@ class Block {
 			while (jump && i + 1 < this.ops.length && isEmpty(this.ops[i + 1])) {
 				packet.push(this.ops[++i]);
 			}
-			const owner = packet.find(x => x.call) || packet[packet.length - 1];
+			const owner = packet.find(x => x.call || x.ret) || packet[packet.length - 1];
 			if (!jump || !list.length || (owner === op && !op.call)) {
 				ops.push(...packet);
 				continue;
@@ -186,7 +186,8 @@ class Block {
 			const set = isVar(jump.dst) ? list.findLast(e => e.op === 'set' && e.name === jump.dst.name) : null;
 			const target = set ? set.x : jump.dst;
 			const inlined = op.call && target.op === 'bitv' ? rules.inlineCall(target.value, op.offset) : null;
-			const moved = [Object.assign({}, slot, { il: { op: 'seq', list } }), Object.assign({}, op, inlined ? { il: inlined, delay: 0, call: false } : { il: jump, delay: 0 })];
+			const callJump = op.call && target && target.op === 'bitv' ? Object.assign({}, jump, { dst: target }) : jump;
+			const moved = [Object.assign({}, slot, { il: { op: 'seq', list } }), Object.assign({}, op, inlined ? { il: inlined, delay: 0, call: false } : { il: callJump, delay: 0 })];
 			if (!flatten(op.il).every(isNop)) {
 				moved.unshift(Object.assign({}, op, { call: false, ret: false, delay: 0 }));
 			}
@@ -249,6 +250,9 @@ class Block {
 		}
 		const list = flatten(last.il);
 		const end = list[list.length - 1];
+		if (!end) {
+			return;
+		}
 		if (this.cases.length && end.op === 'branch' && this.guardedSwitch(end)) {
 			list.pop();
 			this.tail = list;
@@ -334,7 +338,16 @@ class Block {
 		if (found) {
 			list.pop();
 			if (set >= 0) {
-				list.splice(set, 1);
+				const written = new Set();
+				list.slice(set + 1).forEach(e => writes(e, written));
+				if (Array.from(reads(found.cond)).some(name => written.has(name))) {
+					// intervening effects modify a variable read by the condition: save it at the original position.
+					const name = 'cond_' + this.address.toString(16);
+					list.splice(set, 1, { op: 'set', name, local: true, x: found.cond });
+					found.cond = { op: 'var', name, kind: 'local' };
+				} else {
+					list.splice(set, 1);
+				}
 			}
 		}
 		return found;
@@ -602,10 +615,11 @@ class Decompiler {
 			if (block.fail === block.jump) {
 				block.fail = undefined;
 				block.cond = null;
+				block.edges.fail = [];
 			}
 			return;
 		}
-		if (preds.get(fail.address).size === 1 && fail.ops.length > slots) {
+		if (fail.address !== this.graph.entry && preds.get(fail.address).size === 1 && fail.ops.length > slots) {
 			// the delay slots are already executed by the branching block.
 			fail.ops.splice(0, slots);
 		}
@@ -680,8 +694,12 @@ class Decompiler {
 			Object.keys(e).forEach(k => k !== 'op' && jumps(e[k]));
 		};
 		b.stmts.forEach(s => s.kind === 'effect' && jumps(s.il));
-		if (b.term && (b.term.kind === 'goto' || b.term.kind === 'tail')) {
-			jumps({ op: 'jmp', dst: b.term.x || b.term.target });
+		if (b.term && b.term.kind === 'goto') {
+			jumps({ op: 'jmp', dst: b.term.x });
+		} else if (b.term && b.term.kind === 'tail') {
+			if (!(b.term.target.op === 'bitv' && isFunction(b.term.target.value))) {
+				jumps({ op: 'jmp', dst: b.term.target });
+			}
 		} else if (b.term && b.term.kind === 'switch') {
 			b.cases.forEach(c => jumps({ op: 'jmp', dst: { op: 'bitv', value: c.jump } }));
 		}
@@ -748,8 +766,8 @@ class Decompiler {
 				text = null;
 			}
 			if (text !== null) {
-				// the text is already escaped, except for the quotes.
-				return tok(K.string, '"' + text.replace(/\\.|"/g, c => (c === '"' ? '\\"' : c)) + '"');
+				// preserve valid escape sequences from rizin while escaping quotes and raw backslashes.
+				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"');
 			}
 		}
 		return this.printer.expr(x);
@@ -930,6 +948,10 @@ class Decompiler {
 			const jumps = this.jumps(a, unreached[i + 1]).map(x => cat(kw('goto'), ' ', this.label(x), ';'));
 			if (!block.conditional) {
 				jumps.forEach(x => body.push(cat(INDENT, x)));
+				const terminates = !!block.term && ['return', 'tail', 'goto'].includes(block.term.kind);
+				if (i + 1 < unreached.length && block.jump === undefined && block.fail === undefined && !terminates) {
+					body.push(cat(INDENT, kw('return'), ';'));
+				}
 				return;
 			}
 			const cond = jumps.length === 1 && block.jump === unreached[i + 1] ? this.notCond(a) : this.cond(a);
@@ -981,13 +1003,8 @@ function parse(args) {
 }
 
 // decompiles the function at the current offset.
-function decompileFunction(options) {
+function decompileFunction(context, options) {
 	try {
-		const context = rizin.il_context();
-		if (!context) {
-			console.log('jsdec.il: this architecture does not support RzIL.');
-			return;
-		}
 		const graph = rizin.il_graph();
 		if (!graph.blocks.length) {
 			console.log('jsdec.il: no blocks found, please analyze the function first.');
@@ -1011,6 +1028,11 @@ export default function main(args) {
 	if (!options) {
 		return;
 	}
+	const context = rizin.il_context();
+	if (!context) {
+		console.log('jsdec.il: this architecture does not support RzIL.');
+		return;
+	}
 	const constants = new Map();
 	Fold.setMemory((address, bits) => {
 		const key = address.toString() + ':' + bits;
@@ -1020,13 +1042,16 @@ export default function main(args) {
 		return constants.get(key);
 	});
 	if (!options.all) {
-		decompileFunction(options);
+		decompileFunction(context, options);
 		return;
 	}
 	const current = rizin.offset();
-	rizin.functions().filter(x => !x.name.startsWith('sym.imp.') && !x.name.startsWith('loc.imp.')).forEach(x => {
-		rizin.seek(x.offset);
-		decompileFunction(options);
-	});
-	rizin.seek(current);
+	try {
+		rizin.functions().filter(x => !x.name.startsWith('sym.imp.') && !x.name.startsWith('loc.imp.')).forEach(x => {
+			rizin.seek(x.offset);
+			decompileFunction(context, options);
+		});
+	} finally {
+		rizin.seek(current);
+	}
 }

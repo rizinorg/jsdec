@@ -117,7 +117,12 @@ export default function sparc(h, bits) {
 		if (last < 0 || middle < 0 || !ARITHMETIC.includes(list[middle].x.op)) {
 			return il;
 		}
-		const operands = ['arg0', 'arg1'].map(name => list[find(name)].x);
+		const a0 = find('arg0');
+		const a1 = find('arg1');
+		if (a0 < 0 || a1 < 0) {
+			return il;
+		}
+		const operands = [list[a0].x, list[a1].x];
 		const isExtended = e => e.op === 'cast' && e.fill.op === 'b0';
 		const size = isExtended(operands[0]) ? sizeOf(operands[0].x, list) : undefined;
 		if (!size || !isExtended(operands[1]) || sizeOf(operands[1].x, list) !== size) {
@@ -138,6 +143,9 @@ export default function sparc(h, bits) {
 		const replace = e => {
 			if (!e || typeof e !== 'object') {
 				return e;
+			}
+			if (Array.isArray(e)) {
+				return e.map(replace);
 			}
 			const name = e.op === 'cast' && e.x.op === 'var' && e.fill.op === 'b0' ? e.x.name : null;
 			if (names[name] && (e.bits <= size || name !== 'res128')) {

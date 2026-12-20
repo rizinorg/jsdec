@@ -36,8 +36,16 @@ export default function m68k(h) {
 			flag: 'zf',
 			template: h.isZero('$r'),
 			value: (o, follow) => {
-				const r = follow(o.r.op === 'cast' ? o.r.x : o.r);
-				return r && r.op === 'sub' && h.isSimple(r.x) && h.isSimple(r.y) ? h.eq(r.x, r.y) : null;
+				const cast = o.r.op === 'cast' ? o.r : null;
+				const r = follow(cast ? cast.x : o.r);
+				if (!r || r.op !== 'sub' || !h.isSimple(r.x) || !h.isSimple(r.y)) {
+					return null;
+				}
+				if (cast) {
+					const cut = x => ({ op: 'cast', bits: cast.bits, fill: { op: 'b0' }, x });
+					return h.eq(cut(r.x), cut(r.y));
+				}
+				return h.eq(r.x, r.y);
 			},
 		},
 	]);

@@ -42,18 +42,19 @@ export default function x86(h) {
 	const SHIFTED_RIGHT = { op: 'shiftr', x: { op: 'append', x: '$x', y: '$c' }, y: '$n', fill: '$f' };
 	// shl: _shifted = (w + 1)x << n; _dest = (w)_shifted => _dest = x << n
 	const SHIFT_LEFT = { op: 'cast', bits: '$w', fill: b0, x: '$s' };
-	const SHIFTED_LEFT = { op: 'shiftl', x: { op: 'cast', fill: b0, x: '$x' }, y: '$n', fill: b0 };
+	const SHIFTED_LEFT = { op: 'shiftl', x: { op: 'cast', bits: '$iw', fill: b0, x: '$x' }, y: '$n', fill: b0 };
 
 	// the carry flag is shifted in and out of the value, but the result does not use it.
 	function shift(e, follow) {
 		let o = h.match(SHIFT_RIGHT, e.x);
 		const right = o && h.match(SHIFTED_RIGHT, follow(o.s));
-		if (right) {
+		const isCarryBit = c => !!c && ((c.op === 'var' && c.name === 'cf') || (c.op === 'bitv' && c.bits === 1) || c.op === 'b0' || c.op === 'b1');
+		if (right && isCarryBit(right.c)) {
 			return { op: 'cast', bits: o.w, fill: b0, x: { op: 'shiftr', x: right.x, y: right.n, fill: right.f } };
 		}
 		o = h.match(SHIFT_LEFT, e.x);
 		const left = o && o.s && o.s.op === 'var' && h.match(SHIFTED_LEFT, follow(o.s));
-		if (left) {
+		if (left && left.iw === o.w + 1) {
 			return { op: 'cast', bits: o.w, fill: b0, x: { op: 'shiftl', x: left.x, y: left.n, fill: b0 } };
 		}
 		return null;

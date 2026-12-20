@@ -274,7 +274,7 @@ export default class RegisterUse {
 				current.sp = current.state.registers.get(this.sp) || this.initial(this.sp);
 				current.state.locals.clear();
 				if (!op.il) {
-					this.names.forEach(name => current.state.registers.set(name, unknown(this.sizes.get(name))));
+					this.allNames().forEach(name => current.state.registers.set(name, unknown(this.sizes.get(name))));
 					continue;
 				}
 				if (!this.effect(op.il, current)) {
@@ -286,7 +286,7 @@ export default class RegisterUse {
 				if (blocks.has(a)) {
 					reach(a, current.state);
 				} else {
-					this.leave(a, current);
+					this.leave(a, Object.assign({}, current, { state: current.state.clone() }));
 				}
 			});
 		};
@@ -429,9 +429,10 @@ export default class RegisterUse {
 					this.use(value, current);
 					return true;
 				}
-				const bytes = BigInt(Math.max(value.bits.length, 8) / 8);
+				const byteSpan = len => BigInt(Math.max(Math.ceil(len / 8), 1));
+				const bytes = byteSpan(value.bits.length);
 				state.stack.forEach((old, offset) => {
-					if (offset < key.sp + bytes && key.sp < offset + BigInt(old.bits.length / 8)) {
+					if (offset < key.sp + bytes && key.sp < offset + byteSpan(old.bits.length)) {
 						state.stack.delete(offset);
 					}
 				});
@@ -491,8 +492,10 @@ export default class RegisterUse {
 		if (e.op === 'var') {
 			this.use(this.value(e, current), current);
 		} else if (e.op === 'set') {
+			this.other(e.x, current);
 			const registers = !e.local && this.sizes.has(e.name) ? current.state.registers : current.state.locals;
 			registers.set(e.name, unknown(this.sizes.get(e.name) || 0));
+			return;
 		}
 		Object.keys(e).forEach(k => k !== 'op' && this.other(e[k], current));
 	}
@@ -505,7 +508,7 @@ export default class RegisterUse {
 		const valueOf = x => this.value(x, current);
 		switch (e.op) {
 			case 'var': {
-				if (e.kind !== 'let' && !e.local && this.sizes.has(e.name) && !state.locals.has(e.name)) {
+				if (e.kind !== 'let' && e.kind !== 'local' && this.sizes.has(e.name)) {
 					if (e.name === this.sp && !state.registers.has(e.name)) {
 						return this.initial(e.name);
 					}
@@ -584,7 +587,8 @@ export default class RegisterUse {
 				}
 				if (key.sp !== undefined) {
 					// only a part of what is on the stack
-					state.stack.forEach((old, offset) => offset < key.sp + BigInt(bits / 8) && key.sp < offset + BigInt(old.bits.length / 8) && this.use(old, current));
+					const byteSpan = len => BigInt(Math.max(Math.ceil(len / 8), 1));
+					state.stack.forEach((old, offset) => offset < key.sp + byteSpan(bits) && key.sp < offset + byteSpan(old.bits.length) && this.use(old, current));
 				}
 				return unknown(bits);
 			}

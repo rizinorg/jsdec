@@ -10,6 +10,7 @@
  * zero: they are masked only after the operations which can set them.
  */
 
+import Floats from './floats.js';
 import Fold from './fold.js';
 
 // 80 bits are used by the x87 floats, and are kept.
@@ -173,7 +174,7 @@ export default class Widths {
 		const [x, high] = this.pure(e.x);
 		const [y, low] = this.pure(e.y);
 		const bits = high && low ? high + low : 0;
-		if (!isOdd(high) && !isOdd(low) && !isOdd(bits)) {
+		if (!bits || (!isOdd(high) && !isOdd(low) && !isOdd(bits))) {
 			return [Object.assign({}, e, { x, y }), bits];
 		}
 		const type = storage(bits);
@@ -262,6 +263,10 @@ export default class Widths {
 		}
 		if (BOOLEAN.includes(e.op)) {
 			return [n, 1];
+		} else if (e.op === 'float' || e.op === 'fconvert' || e.op === 'fcast_float' || e.op === 'fcast_sfloat') {
+			return [n, Floats.bitsOf(n) || 0];
+		} else if (e.op === 'fbits') {
+			return [n, widths.x || 0];
 		} else if (e.op === 'fcast_int' || e.op === 'fcast_sint') {
 			return [zext(n, e.bits, storage(e.bits)), e.bits];
 		} else if (['add', 'sub', 'mul', 'neg', 'lognot', 'sdiv', 'smod'].includes(e.op)) {

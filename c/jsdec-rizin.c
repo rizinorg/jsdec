@@ -233,20 +233,23 @@ static void jsdec_config_register(RzConfig *cfg, bool il) {
  * exist); the options requested by jsdec are not all of the same type, so the
  * typed getters cannot be used.
  */
-static char *config_get_arg(JSContext *ctx, RzCore *core, JSValueConst name) {
+static bool config_get_arg(JSContext *ctx, RzCore *core, JSValueConst name, char **out) {
 	const char *key = JS_ToCString(ctx, name);
 	if (!key) {
-		return NULL;
+		return false;
 	}
-	char *value = rz_config_get_as_string(core->config, key);
+	*out = rz_config_get_as_string(core->config, key);
 	JS_FreeCString(ctx, key);
-	return value;
+	return true;
 }
 
 // e <name>; returns the value as a string.
 RIZIN_NATIVE(config_string) {
 	RIZIN_CHECK_ARGC(1);
-	char *value = config_get_arg(ctx, core, argv[0]);
+	char *value = NULL;
+	if (!config_get_arg(ctx, core, argv[0], &value)) {
+		return JS_EXCEPTION;
+	}
 	JSValue result = JS_NewString(ctx, rz_str_get(value));
 	free(value);
 	return result;
@@ -255,7 +258,10 @@ RIZIN_NATIVE(config_string) {
 // e <name>; true when the value is `true` or `1`.
 RIZIN_NATIVE(config_bool) {
 	RIZIN_CHECK_ARGC(1);
-	char *value = config_get_arg(ctx, core, argv[0]);
+	char *value = NULL;
+	if (!config_get_arg(ctx, core, argv[0], &value)) {
+		return JS_EXCEPTION;
+	}
 	bool result = value && rz_str_is_true(value);
 	free(value);
 	return JS_NewBool(ctx, result);
@@ -264,7 +270,10 @@ RIZIN_NATIVE(config_bool) {
 // e <name>; returns the value as a Number.
 RIZIN_NATIVE(config_int) {
 	RIZIN_CHECK_ARGC(1);
-	char *value = config_get_arg(ctx, core, argv[0]);
+	char *value = NULL;
+	if (!config_get_arg(ctx, core, argv[0], &value)) {
+		return JS_EXCEPTION;
+	}
 	ut64 result = value ? rz_num_get(NULL, value) : 0;
 	free(value);
 	return JS_NewInt64(ctx, (int64_t)result);
