@@ -43,6 +43,7 @@ export default function v850(h) {
 
 	return {
 		registers: status.registers,
+		entry: status.entry,
 		system: name => name === PSW,
 		effect: status.effect,
 		set: (e, follow) => (isFalse(e.x) ? null : flags(e, follow)),

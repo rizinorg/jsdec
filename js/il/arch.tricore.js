@@ -57,6 +57,7 @@ export default function tricore(h) {
 
 	return {
 		registers: status.registers,
+		entry: status.entry,
 		system: name => SYSTEM.includes(name),
 		effect,
 		set: flags,

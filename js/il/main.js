@@ -458,11 +458,27 @@ class Decompiler {
 		}
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))));
 		this.blocks.forEach(b => lowering.block(b));
+		this.setEntryValues(rules.entry);
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
 		this.blocks.forEach(b => {
 			b.pure = b.conditional && !!b.term.x && b.stmts.length === 0;
 		});
+	}
+
+	/**
+	 * Adds the values of the flags at the start of the function, when it reads the
+	 * register they belong to (the unused ones are removed with the dead code).
+	 */
+	setEntryValues(entry) {
+		const block = this.blocks.get(this.graph.entry);
+		const isUsed = entry && Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(entry.status)));
+		// in a loop the values would be set again
+		const isTarget = b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).includes(this.graph.entry);
+		if (!isUsed || !block || !block.ops.length || Array.from(this.blocks.values()).some(isTarget)) {
+			return;
+		}
+		block.stmts.unshift(...entry.values.map(({ name, x }) => ({ kind: 'assign', name, x: Fold.pure(x), bits: 1, local: false, op: block.ops[0] })));
 	}
 
 	/**

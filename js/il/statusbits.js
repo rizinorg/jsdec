@@ -18,7 +18,7 @@ const ONE = { op: 'b1' };
  * @param {string} status - name of the status register
  * @param {Object} flags - { name of the flag: its bit }
  * @param {number} width - bits of the status register
- * @returns {Object} { registers, effect } for the rules of the architecture
+ * @returns {Object} { registers, effect, entry } for the rules of the architecture
  */
 export default function statusBits(h, status, flags, width = 32) {
 	const WIDTH = BigInt(width);
@@ -212,5 +212,7 @@ export default function statusBits(h, status, flags, width = 32) {
 	return {
 		registers: Object.keys(flags).map(name => ({ name, bits: 1 })),
 		effect: write,
+		// the flags which a function receives are the bits of the register it receives
+		entry: { status, values: [...names].map(([n, name]) => ({ name, x: readBit(n) })) },
 	};
 }

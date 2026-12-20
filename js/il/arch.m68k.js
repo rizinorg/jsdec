@@ -44,6 +44,7 @@ export default function m68k(h) {
 
 	return {
 		registers: status.registers,
+		entry: status.entry,
 		system: name => SYSTEM.includes(name),
 		effect: status.effect,
 		set: flags,

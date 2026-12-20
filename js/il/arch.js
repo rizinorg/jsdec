@@ -21,6 +21,8 @@
  *                   interrupts): its writes are never removed
  *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
  *                a status register, when the rules split it)
+ *   entry => { status, values: [{ name, x }] } the values of these registers at the start
+ *            of a function, used when it reads the whole register (status)
  * Everything else is generic and must not be added here.
  */
 
@@ -218,6 +220,10 @@ export default class ArchRules {
 	// the registers of the context with the ones added by the rules.
 	registers(regs) {
 		return regs.concat(this.rules.registers || []);
+	}
+
+	get entry() {
+		return this.rules.entry || null;
 	}
 
 	get packets() {

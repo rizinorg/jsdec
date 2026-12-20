@@ -313,6 +313,88 @@ function possibleBits(e) {
 	}
 }
 
+/**
+ * The bit tested by a condition: (x >> n) & 1 != 0, x & (1 << n) != 0 or, for the
+ * highest one, x >> n != 0. Returns { x, bit } or null.
+ */
+function testedBit(cond) {
+	if (!cond || cond.op !== 'inv' || !cond.x || cond.x.op !== 'is_zero') {
+		return null;
+	}
+	const isShift = e => !!e && e.op === 'shiftr' && isConst(e.y) && (!e.fill || e.fill.op === 'b0');
+	const e = cond.x.x;
+	if (isShift(e)) {
+		const bits = deepWidth(e.x);
+		return bits && e.y.value === BigInt(bits) - 1n ? { x: e.x, bit: e.y.value } : null;
+	}
+	if (!e || e.op !== 'logand' || !isConst(e.y)) {
+		return null;
+	}
+	const value = e.y.value;
+	if (value === 1n && isShift(e.x)) {
+		return { x: e.x.x, bit: e.x.y.value };
+	}
+	// a single bit
+	return value > 0n && (value & (value - 1n)) === 0n ? { x: e.x, bit: BigInt(value.toString(2).length - 1) } : null;
+}
+
+/**
+ * The bits of a value which are kept in their place: x & mask, or a copied bit
+ * ((x >> n) & 1 ? 1 : 0) << n. Returns { x, mask } or null.
+ */
+function fieldOf(e) {
+	if (e.op === 'logand' && isConst(e.y)) {
+		return { x: e.x, mask: e.y.value };
+	}
+	const isShifted = e.op === 'shiftl' && isConst(e.y) && (!e.fill || e.fill.op === 'b0');
+	const value = isShifted ? e.x : e;
+	if (value.op !== 'ite' || !isConst(value.x) || value.x.value !== 1n || !isConst(value.y) || value.y.value !== 0n) {
+		return null;
+	}
+	const tested = testedBit(value.cond);
+	if (!tested || tested.bit !== (isShifted ? e.y.value : 0n) || deepWidth(tested.x) !== value.x.bits || tested.bit >= BigInt(value.x.bits)) {
+		return null;
+	}
+	return { x: tested.x, mask: 1n << tested.bit };
+}
+
+/**
+ * Joins the operands of a chain of ors which are parts of the same value, and the constants:
+ *   (x & 0xf0) | ((x & 1) != 0 ? 1 : 0) | 4 | 8 => (x & 0xf1) | 0xc
+ * Returns null when there is nothing to join.
+ */
+function joinFields(n) {
+	const operands = e => (e.op === 'logor' ? operands(e.x).concat(operands(e.y)) : [e]);
+	const list = operands(n);
+	const bits = deepWidth(n);
+	if (!bits) {
+		return null;
+	}
+	const joined = [];
+	let constant = null;
+	let changed = false;
+	for (const e of list) {
+		if (isConst(e)) {
+			changed = changed || !!constant;
+			constant = bitv((constant ? constant.value : 0n) | e.value, bits);
+			continue;
+		}
+		const field = fieldOf(e);
+		const other = field && joined.find(o => o.field && equal(o.field.x, field.x));
+		if (other) {
+			other.field.mask |= field.mask;
+			other.e = { op: 'logand', x: field.x, y: bitv(other.field.mask, bits) };
+			changed = true;
+		} else {
+			joined.push({ e, field });
+		}
+	}
+	if (!changed) {
+		return null;
+	}
+	return joined.map(o => pure(o.e)).concat(constant ? [constant] : []).reduce((x, y) => ({ op: 'logor', x, y }));
+}
+
 const isZeroExtension = e => !!e && e.op === 'cast' && (!e.fill || e.fill.op === 'b0') && deepWidth(e.x) >= 8 && deepWidth(e.x) < e.bits;
 
 // operations which C evaluates without changing the value, also when the operands are promoted to int.
@@ -337,6 +419,10 @@ function maskValue(n) {
 				return pure({ op: 'logand', x: keep, y });
 			}
 		}
+	}
+	if (x.op === 'logor' && isConst(x.y) && x.x.op === 'logand' && isConst(x.x.y)) {
+		// ((v & m) | c) & k => (v & (m & k)) | (c & k)
+		return pure({ op: 'logor', x: pure({ op: 'logand', x: x.x, y }), y: bitv(x.y.value & y.value, y.bits) });
 	}
 	if (isZeroExtension(x)) {
 		const bits = deepWidth(x.x);
@@ -565,6 +651,12 @@ function pure(e) {
 	if ((n.op === 'logand' || n.op === 'logor') && equal(x, y)) {
 		// x & x => x
 		return x;
+	}
+	if (n.op === 'logor' && x && y) {
+		const joined = joinFields(n);
+		if (joined) {
+			return joined;
+		}
 	}
 	if ((n.op === 'logxor' || n.op === 'sub') && equal(x, y) && deepWidth(x)) {
 		// x ^ x => 0, x - x => 0 (i.e. xor eax, eax)
