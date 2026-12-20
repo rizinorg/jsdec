@@ -43,6 +43,25 @@ function functionName(address) {
 	}
 }
 
+// name of a called address: the function, or its symbol when it is not analyzed.
+function calleeName(address) {
+	const name = functionName(address);
+	if (name || address === 0n) {
+		// the symbols at 0 are not code (i.e. absolute values)
+		return name;
+	}
+	try {
+		return rizin.flag_at(address);
+	} catch (e) {
+		return null;
+	}
+}
+
+// true when a function starts at the address (the other symbols can be labels or data).
+function isFunction(address) {
+	return !!functionName(address) || /^sym\./.test(calleeName(address) || '');
+}
+
 const isNop = e => e.op === 'nop' || e.op === 'empty';
 
 /**
@@ -589,7 +608,7 @@ class Decompiler {
 		if (!target) {
 			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {
-			return tok(K.call, functionName(target.value) || 'fcn_' + target.value.toString(16));
+			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16));
 		}
 		return cat('(*', this.printer.wrap(target, 14, false), ')');
 	}
@@ -651,7 +670,7 @@ class Decompiler {
 				}
 				return [cat(ind, kw('return'), ' ', printer.expr(t.x), ';')];
 			case 'tail':
-				if (t.target.op === 'bitv' && !functionName(t.target.value)) {
+				if (t.target.op === 'bitv' && !isFunction(t.target.value)) {
 					// not the start of a function (i.e. shared or cold code)
 					return [cat(ind, this.jump(t.target))];
 				}

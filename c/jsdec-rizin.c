@@ -321,6 +321,27 @@ RIZIN_NATIVE(flag_offset) {
 	return flag ? JS_NewBigUint64(ctx, flag->offset) : JS_NULL;
 }
 
+// name of the symbol (or function) flag at the address, or null (i.e. strings and sections are ignored).
+RIZIN_NATIVE(flag_at) {
+	RIZIN_CHECK_ARGC(1);
+	static const char *const spaces[] = { RZ_FLAGS_FS_SYMBOLS, RZ_FLAGS_FS_IMPORTS, RZ_FLAGS_FS_RELOCS, RZ_FLAGS_FS_FUNCTIONS };
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	const RzList *flags = rz_flag_get_list(core->flags, addr);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(spaces); i++) {
+		RzListIter *iter = NULL;
+		RzFlagItem *flag = NULL;
+		rz_list_foreach (flags, iter, flag) {
+			if (flag->space && !strcmp(flag->space->name, spaces[i])) {
+				return JS_NewString(ctx, flag->name);
+			}
+		}
+	}
+	return JS_NULL;
+}
+
 /* ------------------------------------------------------------------------- */
 /* i: file info                                                               */
 /* ------------------------------------------------------------------------- */
@@ -877,6 +898,7 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "offset", js_rizin_offset, 0 },
 	{ "seek", js_rizin_seek, 1 },
 	{ "flag_offset", js_rizin_flag_offset, 1 },
+	{ "flag_at", js_rizin_flag_at, 1 },
 	{ "file", js_rizin_file, 0 },
 	{ "functions", js_rizin_functions, 0 },
 	{ "function_at", js_rizin_function_at, 1 },
