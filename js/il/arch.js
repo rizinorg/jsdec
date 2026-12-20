@@ -18,6 +18,7 @@
 import X86 from './arch.x86.js';
 import ARM from './arch.arm.js';
 import ARM64 from './arch.arm64.js';
+import PPC from './arch.ppc.js';
 import RISCV from './arch.riscv.js';
 
 /* ---- expression helpers ---- */
@@ -110,6 +111,8 @@ function rulesOf(arch, bits) {
 			return X86(HELPERS);
 		case 'arm':
 			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
+		case 'ppc':
+			return PPC(HELPERS);
 		case 'riscv':
 			return RISCV(HELPERS);
 		default:

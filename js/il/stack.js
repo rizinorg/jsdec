@@ -338,9 +338,18 @@ export default class StackVariables {
 			return result;
 		}
 		this.classify();
+		const position = at => (at.anchor || '') + '@' + at.off;
+		// size (bits) of the variable of an escape, 0 for the arrays.
+		const sizeOf = e => (e.slot ? Number(e.slot.size) * 8 : this.objectSize(e.at) ? 0 : 8);
+		const objects = new Map(this.escapes.filter(e => !e.slot).map(e => [position(e.at), e]));
 		this.accesses.forEach(a => {
-			const slot = this.slots.get((a.at.anchor || '') + '@' + a.at.off);
+			const slot = this.slots.get(position(a.at));
 			if (!slot || !slot.kind) {
+				// accessed with different sizes: the address is still the one of a known object.
+				const object = objects.get(position(a.at));
+				if (object) {
+					(a.store || a.load).key = { op: 'addrof', name: object.name, bits: this.bits, size: sizeOf(object) };
+				}
 				return;
 			}
 			const bits = Number(slot.size) * 8;
@@ -374,7 +383,7 @@ export default class StackVariables {
 			} else if (!result.named.has(e.name)) {
 				result.named.set(e.name, { bits: Number(e.slot.size) * 8, size: null });
 			}
-			const address = { op: 'addrof', name: e.name, bits: this.bits, size: e.slot ? Number(e.slot.size) * 8 : 8 };
+			const address = { op: 'addrof', name: e.name, bits: this.bits, size: sizeOf(e) };
 			const node = e.parent[e.k];
 			const def = isVar(node) && node.name !== this.sp ? this.ssa.defs.get(key(node.name, node.ver)) : null;
 			if (def && def.kind === 'assign' && def.name === node.name) {

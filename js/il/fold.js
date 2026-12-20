@@ -456,9 +456,13 @@ function pure(e) {
 		// x & x => x
 		return x;
 	}
-	if ((n.op === 'logxor' || n.op === 'sub') && equal(x, y) && width(x)) {
+	if ((n.op === 'logxor' || n.op === 'sub') && equal(x, y) && deepWidth(x)) {
 		// x ^ x => 0, x - x => 0 (i.e. xor eax, eax)
-		return bitv(0n, width(x));
+		return bitv(0n, deepWidth(x));
+	}
+	if (n.op === 'cast' && n.fill && n.fill.op === 'b0' && isZeroExtension(x) && x.bits < n.bits) {
+		// (uint64_t)(uint32_t)x => (uint64_t)x, when x is smaller than both
+		return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x });
 	}
 	if (n.op === 'cast' && x && x.op === 'cast' && x.bits >= n.bits) {
 		// (uint32_t)(uint64_t)y => (uint32_t)y

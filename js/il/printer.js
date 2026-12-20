@@ -159,6 +159,12 @@ export default class ILPrinter {
 			const y = { op: 'bitv', bits: e.y.bits, value: BigInt.asUintN(e.y.bits, -e.y.value) };
 			return this.binary(e.x, y, BINARY[e.op === 'add' ? 'sub' : 'add']);
 		}
+		const isOne = x => !!x && x.op === 'bitv' && x.value === 1n;
+		if ((e.op === 'ule' && isOne(e.x)) || (e.op === 'ult' && isOne(e.y))) {
+			// x >= 1 => x != 0, x < 1 => x == 0 (unsigned)
+			const [x, one] = e.op === 'ule' ? [e.y, e.x] : [e.x, e.y];
+			return this.binary(x, Object.assign({}, one, { value: 0n }), [e.op === 'ule' ? '!=' : '==', P.equality]);
+		}
 		const constLeft = e.x && e.x.op === 'bitv' && !(e.y && e.y.op === 'bitv');
 		const constRight = e.y && e.y.op === 'bitv';
 		if (MIRROR[e.op] && (constLeft || (e.mirror && !constRight))) {

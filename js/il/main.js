@@ -501,6 +501,11 @@ class Decompiler {
 				}
 				return [cat(ind, printer.variable(s.name), ' = ', printer.expr(s.x), ';')];
 			case 'store':
+				if (s.bits > 128 && s.value.op === 'bitv' && s.value.value === 0n) {
+					// larger than any type (i.e. ppc dcbz clears a cache line)
+					const args = [printer.expr(s.key), printer.number('0'), printer.number(hex(s.bits / 8))];
+					return [cat(ind, tok(K.call, 'memset'), ' (', join(args, ', '), ');')];
+				}
 				return [cat(ind, printer.destination(s.key, s.bits), ' = ', printer.expr(s.value), ';')];
 			case 'call': {
 				const result = this.ssa.callResult(s) ? cat(printer.variable(s.ret), ' = ') : null;
