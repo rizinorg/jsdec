@@ -4,6 +4,9 @@
 /*
  * Simple RzIL printer: converts the RzIL objects returned by rizin.il_graph()
  * into C-like statements and expressions, as tokens (see tokens.js).
+ *
+ * The RzIL values have no sign, but the C ones do: ctype() gives the type of the
+ * printed expression, used to add the casts where the sign changes the result.
  * No simplification is done here.
  */
 
@@ -58,6 +61,18 @@ const MIRROR = { ule: ['>=', 'uge'], ult: ['>', 'ugt'], sle: ['>=', 'sge'], slt:
 // operators which are always wrapped when mixed with other binary operators.
 const PICKY = [P.lor, P.bor, P.bxor, P.band, P.shift];
 
+// operators whose result depends on the sign of the operands
+const RELATIONAL = ['<', '<=', '>', '>='];
+const DIVISION = ['/', '%'];
+
+// operators whose result needs all the bits of the operands
+const ARITHMETIC = ['+', '-', '*'];
+
+// the C value is the unsigned one, the signed one, or it has also bits over the width (i.e. the carry of small integers).
+const UNSIGNED = 'unsigned';
+const NEGATIVE = 'signed';
+const DIRTY = 'dirty';
+
 const BOOLEAN = ['b0', 'b1', 'inv', 'and', 'or', 'xor', 'eq', 'sle', 'ule', 'slt', 'ult', 'msb', 'lsb', 'is_zero',
 	'is_finite', 'is_nan', 'is_inf', 'is_fzero', 'is_fneg', 'is_fpos', 'forder', 'frequal', 'fexcept'];
 
@@ -106,6 +121,101 @@ export default class ILPrinter {
 			default:
 				return this.width(e.x);
 		}
+	}
+
+	/**
+	 * Type of the C expression printed for a pure expression: { signed, bits, value }
+	 * where bits are the ones of the C type (after the promotion to int) and value
+	 * tells how it represents the RzIL value (UNSIGNED, NEGATIVE or DIRTY).
+	 */
+	ctype(e) {
+		const width = this.width(e);
+		const bits = Math.max(width, 32);
+		const small = !!width && width < 32;
+		const asUnsigned = { signed: small, bits, value: UNSIGNED };
+		const asSigned = { signed: true, bits, value: NEGATIVE };
+		switch (e ? e.op : null) {
+			case 'bitv': {
+				const size = e.value > 0xffffffffn ? 64 : 32;
+				return { signed: e.value < (1n << BigInt(size - 1)), bits: size, value: UNSIGNED };
+			}
+			case 'cast':
+				if (this.width(e.x) === e.bits) {
+					return this.ctype(e.x);
+				}
+				return e.fill && e.fill.op === 'msb' && this.width(e.x) < e.bits ? asSigned : asUnsigned;
+			case 'sdiv':
+			case 'smod':
+				return asSigned;
+			case 'shiftr':
+				return e.fill && e.fill.op === 'msb' ? asSigned : asUnsigned;
+			case 'shiftl':
+			case 'neg':
+			case 'lognot': {
+				const t = this.ctype(e.x);
+				if (small) {
+					return { signed: true, bits, value: DIRTY };
+				}
+				return t.signed && t.bits === bits ? asSigned : asUnsigned;
+			}
+			case 'add':
+			case 'sub':
+			case 'mul':
+			case 'logand':
+			case 'logor':
+			case 'logxor':
+			case 'ite': {
+				const x = this.ctype(e.x);
+				// x + 0xff..f8 is printed as x - 8
+				const minus = (e.op === 'add' || e.op === 'sub') && negative(e.y);
+				const y = minus ? { signed: true, bits: 32, value: UNSIGNED } : this.ctype(e.y);
+				if (small) {
+					const keeps = !['add', 'sub', 'mul'].includes(e.op) && x.value === y.value;
+					return { signed: true, bits, value: keeps ? x.value : DIRTY };
+				}
+				const wide = Math.max(x.bits, y.bits);
+				const signed = x.bits === y.bits ? x.signed && y.signed : (x.bits > y.bits ? x : y).signed;
+				if (e.op === 'ite') {
+					const value = signed && (x.value === NEGATIVE || y.value === NEGATIVE) ? NEGATIVE : UNSIGNED;
+					return { signed, bits: wide, value };
+				}
+				// when both are smaller than the width, one is casted (see operands)
+				return signed && wide === bits ? asSigned : asUnsigned;
+			}
+			default:
+				return asUnsigned;
+		}
+	}
+
+	// wraps the expression, with a cast when its C value is not the unsigned one.
+	unsigned(e, required, picky) {
+		const bits = this.width(e);
+		if (bits < 8 || this.ctype(e).value === UNSIGNED) {
+			return this.wrap(e, required, picky);
+		}
+		return cat(this.castTo(uint(bits)), this.wrap(e, P.unary, false));
+	}
+
+	/**
+	 * Returns which operands of a C binary operator must be casted to unsigned: [x, y]
+	 */
+	needsUnsigned(x, y, operator) {
+		const bits = this.width(x) || this.width(y);
+		if (bits < 8) {
+			return [false, false];
+		}
+		const tx = this.ctype(x);
+		const ty = this.ctype(y);
+		const changed = [tx.value !== UNSIGNED, ty.value !== UNSIGNED];
+		// an unsigned operand with all the bits converts also the other one.
+		const converted = bits >= 32 && [tx, ty].some(t => !t.signed && t.bits === bits);
+		if (DIVISION.includes(operator) || RELATIONAL.includes(operator)) {
+			return converted ? [false, false] : changed;
+		} else if (operator === '==' || operator === '!=') {
+			const same = tx.value === ty.value && tx.value !== DIRTY;
+			return bits >= 32 || same ? [false, false] : changed;
+		}
+		return [false, false];
 	}
 
 	withLet(e, fn) {
@@ -181,7 +291,7 @@ export default class ILPrinter {
 		}
 		if (e.op === 'inv' && e.x && e.x.op === 'is_zero') {
 			// !(x == 0) => x != 0
-			return { s: cat(this.wrap(e.x.x, P.equality, false), ' != ', this.number('0')), p: P.equality, binary: true };
+			return { s: cat(this.clean(e.x.x, P.equality), ' != ', this.number('0')), p: P.equality, binary: true };
 		}
 		if (e.op === 'inv' && e.x && e.x.op === 'eq') {
 			// !(a == b) => a != b
@@ -209,7 +319,7 @@ export default class ILPrinter {
 			case 'lognot':
 				return unary('~', e.x);
 			case 'is_zero':
-				return { s: cat(this.wrap(e.x, P.equality, false), ' == ', this.number('0')), p: P.equality, binary: true };
+				return { s: cat(this.clean(e.x, P.equality), ' == ', this.number('0')), p: P.equality, binary: true };
 			case 'msb':
 				// sign of x: (intN_t)x < 0
 				if (this.width(e.x) > 1) {
@@ -280,6 +390,11 @@ export default class ILPrinter {
 		return n.p < required || mixed ? cat('(', n.s, ')') : n.s;
 	}
 
+	// as wrap, but without the bits over the width of the value.
+	clean(e, required) {
+		return this.ctype(e).value === DIRTY ? this.unsigned(e, required, false) : this.wrap(e, required, false);
+	}
+
 	// signed operation: the variables are casted, the constants are printed as signed numbers.
 	signed(x, y, info) {
 		const bits = this.width(x) || this.width(y);
@@ -287,10 +402,17 @@ export default class ILPrinter {
 		const operand = e => {
 			if (e && e.op === 'bitv') {
 				const value = BigInt.asIntN(e.bits, e.value);
+				if (value < -0x7fffffffn && (value >= -0xffffffffn || value === -(1n << 63n))) {
+					// -0x80000000 is positive, because 0x80000000 is an unsigned int
+					return cat(this.castTo(sint(e.bits)), this.number(constant(e.value, e.bits)));
+				}
 				return this.number(value < 0n ? '-' + constant(-value, e.bits) : constant(value, e.bits));
 			}
 			if (e && e.op === 'cast' && e.bits === bits && (!e.fill || e.fill.op === 'b0')) {
 				// (int32_t)(uint32_t)x => (int32_t)x
+				if (this.width(e.x) < bits) {
+					return cat(cast, this.unsigned(e.x, P.unary, false));
+				}
 				e = e.x;
 			}
 			if (e && e.op === 'cast' && e.bits === bits && e.fill && e.fill.op === 'msb' && this.width(e.x) < bits) {
@@ -305,15 +427,28 @@ export default class ILPrinter {
 	binary(x, y, info) {
 		const [operator, p] = info;
 		const picky = PICKY.includes(p);
-		return { s: cat(this.wrap(x, p, picky), ' ' + operator + ' ', this.wrap(y, p + 1, picky)), p, binary: true };
+		const [castX, castY] = this.needsUnsigned(x, y, operator);
+		const bits = this.width(x);
+		let left = castX ? this.unsigned(x, p, picky) : this.wrap(x, p, picky);
+		if (bits === 64 && ARITHMETIC.includes(operator) && this.ctype(x).bits < bits && this.ctype(y).bits < bits) {
+			// i.e. the sum of two small constants chosen by conditions
+			left = cat(this.castTo(uint(bits)), this.wrap(x, P.unary, false));
+		}
+		const right = castY ? this.unsigned(y, p + 1, picky) : this.wrap(y, p + 1, picky);
+		return { s: cat(left, ' ' + operator + ' ', right), p, binary: true };
 	}
 
-	shift(e, operator) {
+	// cut: true when the bits shifted in are not used.
+	shift(e, operator, cut = false) {
 		const fill = e.fill;
-		let left = this.wrap(e.x, P.shift, true);
+		const size = this.width(e.x);
+		let left = operator === '>>' && !(cut && size >= 32) ? this.unsigned(e.x, P.shift, true) : this.wrap(e.x, P.shift, true);
+		if (size === 64 && this.ctype(e.x).bits < size) {
+			// a small constant is an int
+			left = cat(this.castTo(uint(size)), this.wrap(e.x, P.unary, false));
+		}
 		if (operator === '>>' && fill && fill.op === 'msb') {
-			const bits = this.width(e.x);
-			left = cat(this.castTo(bits ? sint(bits) : 'signed'), this.wrap(e.x, P.unary, false));
+			left = cat(this.castTo(size ? sint(size) : 'signed'), this.wrap(e.x, P.unary, false));
 		} else if (fill && fill.op !== 'b0') {
 			return this.filledShift(e, operator);
 		}
@@ -366,16 +501,45 @@ export default class ILPrinter {
 			return this.node(e.x);
 		}
 		if (!fill || fill.op === 'b0' || e.bits === 1 || from > e.bits) {
-			return { s: cat(this.castTo(uint(e.bits)), this.wrap(e.x, P.unary, false)), p: P.unary };
+			const shift = e.x.op === 'shiftr' && e.x.fill && e.x.fill.op === 'b0' && e.x.y.op === 'bitv';
+			if (shift && e.x.y.value + BigInt(e.bits) <= BigInt(from)) {
+				// the bits shifted in are cut, so the sign does not matter: (uint32_t)((int64_t)x >> 32)
+				return { s: cat(this.castTo(uint(e.bits)), '(', this.shift(e.x, '>>', true).s, ')'), p: P.unary };
+			}
+			const x = from < e.bits ? this.unsigned(e.x, P.unary, false) : this.wrap(e.x, P.unary, false);
+			return { s: cat(this.castTo(uint(e.bits)), x), p: P.unary };
 		}
 		if (fill.op === 'msb') {
-			// the value is unsigned, so it needs the sign before the extension.
-			const sign = from ? this.castTo(sint(from)) : null;
-			// (int32_t)(uint32_t)x => (int32_t)x
-			const x = from && e.x.op === 'cast' && (!e.x.fill || e.x.fill.op === 'b0') ? e.x.x : e.x;
-			return { s: cat(this.castTo(sint(e.bits)), sign, this.wrap(x, P.unary, false)), p: P.unary };
+			const value = this.signExtended(e);
+			// the small integers are always promoted to int, which extends the sign.
+			const promoted = e.bits <= 32 && (from === 8 || from === 16);
+			return { s: promoted ? value : cat(this.castTo(sint(e.bits)), value), p: P.unary };
 		}
 		return { s: this.macro('CAST', [this.number(String(e.bits)), this.expr(fill), this.expr(e.x)]), p: P.primary };
+	}
+
+	// the value of a sign extension with its original size: (int8_t)x
+	signExtended(e) {
+		const from = this.width(e.x);
+		if (!from) {
+			return this.wrap(e.x, P.unary, false);
+		}
+		// (int32_t)(uint32_t)x => (int32_t)x
+		const zero = e.x.op === 'cast' && (!e.x.fill || e.x.fill.op === 'b0');
+		const x = zero && this.width(e.x.x) >= from ? e.x.x : e.x;
+		return cat(this.castTo(sint(from)), this.wrap(x, P.unary, false));
+	}
+
+	/**
+	 * Value assigned to a variable (or memory) of the given size: the assignment
+	 * already extends the sign, x = (int64_t)(int32_t)y => x = (int32_t)y
+	 */
+	assigned(e, bits) {
+		const from = e && e.op === 'cast' ? this.width(e.x) : 0;
+		if (from >= 8 && from < e.bits && e.bits === bits && e.fill && e.fill.op === 'msb') {
+			return this.signExtended(e);
+		}
+		return this.expr(e);
 	}
 
 	// any other op (mostly floats) is printed as a function call.
