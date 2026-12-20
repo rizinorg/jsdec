@@ -21,6 +21,7 @@ import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateConstants from './loops.js';
 import Widths from './widths.js';
+import RegisterUse from './registers.js';
 import Signature from './signature.js';
 import Assembly from './assembly.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
@@ -502,8 +503,17 @@ class Decompiler {
 		this.signature = new Signature(rizin.il_signature(), new Set(context.regs.map(r => r.name)), this.printer.regs, rules);
 		this.renameTemporaries(this.signature.names);
 		this.printer.setParams(this.signature.names);
-		this.returned = rules.returned(context.ret, this.signature.returnsPointer);
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret, params: this.signature.stack, stackBias: rules.stackBias, isFunction });
+		const registers = context.cc || !rules.usesRegisters ? null : new RegisterUse(context, () => new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')));
+		const results = registers ? registers.results(graph.entry) : [];
+		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer);
+		// the results and the arguments are the registers which are used (see registers.js)
+		this.hasRegisters = !!registers;
+		if (registers) {
+			this.signature.useRegisters(registers.args(graph.entry));
+			this.printer.setParams(this.signature.names);
+			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
+		}
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackBias: rules.stackBias, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
@@ -816,7 +826,7 @@ class Decompiler {
 			return false;
 		}
 		// an argument is returned as it is only when the function is known to return something.
-		return !this.ssa.isEntryValue(t.x) || (!!this.signature.ret && this.printer.params.has(t.x.name));
+		return !this.ssa.isEntryValue(t.x) || ((!!this.signature.ret || this.hasRegisters) && this.printer.params.has(t.x.name));
 	}
 
 	terminator(t, ind) {

@@ -40,9 +40,10 @@ function roots(s) {
 			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
 		case 'switch':
 			return s.guard ? [[s, 'x'], [s, 'guard']] : [[s, 'x']];
+		case 'return':
+			return [[s, 'x']].concat((s.outputs || []).map((_, i) => [s.outputs, i]));
 		case 'cond':
 		case 'goto':
-		case 'return':
 			return [[s, 'x']];
 		default:
 			return [];
@@ -58,6 +59,9 @@ function inlineRoots(s) {
 	} else if (s.kind === 'call') {
 		// the hidden registers are not printed.
 		return roots(s).filter(([o]) => o !== s.hidden);
+	} else if (s.kind === 'return') {
+		// the other results are only kept
+		return [[s, 'x']];
 	}
 	return roots(s);
 }
@@ -71,6 +75,8 @@ function canReceive(s, name, ver) {
 		return !!s.cond && !used(s.uses);
 	} else if (s.kind === 'call') {
 		return !used(s.hidden || []);
+	} else if (s.kind === 'return') {
+		return !used(s.outputs || []);
 	}
 	return true;
 }

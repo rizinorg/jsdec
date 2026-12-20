@@ -190,6 +190,10 @@ export default class Lowering {
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
 		this.callees = new Map();
+		// RegisterUse, only when there is no calling convention
+		this.registers = context.registers || null;
+		// the other registers read by the callers of the function
+		this.outputs = context.outputs || [];
 	}
 
 	/**
@@ -253,7 +257,7 @@ export default class Lowering {
 			if (op.call) {
 				this.call(op);
 				if (op.tailCall) {
-					this.term = { kind: 'return', x: this.returned ? variable(this.returned) : null, op };
+					this.term = { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
 				}
 				return;
 			}
@@ -321,7 +325,7 @@ export default class Lowering {
 	jump(block, op, dst) {
 		const x = clone(dst);
 		if (op.ret && x.op !== 'ite') {
-			return { kind: 'return', x: this.returned ? variable(this.returned) : null, op };
+			return { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
 		} else if (x.op === 'bitv') {
 			return { kind: 'tail', target: x, op };
 		} else if (block.cases.length) {
@@ -360,6 +364,10 @@ export default class Lowering {
 		}
 		target = target ? clone(target) : null;
 		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
+		if (this.registers) {
+			this.registerCall(target, info);
+			return;
+		}
 		const special = this.rules.call(info, r => this.defined.has(r), op.il);
 		if (special) {
 			this.specialCall(target, info, special);
@@ -381,6 +389,49 @@ export default class Lowering {
 			rets: this.ret ? [this.ret] : [],
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
+	}
+
+	/**
+	 * A call without a calling convention: the registers are the ones used by the function
+	 * (see registers.js); when it can be unknown code, also the ones set before it.
+	 */
+	registerCall(target, info) {
+		const used = target && target.op === 'bitv' ? this.registers.of(target.value) : null;
+		const set = used && !used.isOpen ? [] : Array.from(this.defined).filter(name => this.registers.names.includes(name) && this.printer.regs.get(name) > 1);
+		const args = this.registers.join((used ? this.registers.args(target.value) : []).flatMap(name => this.registers.pairs.get(name) || [name]).concat(set));
+		const { pairs } = this.registers;
+		const all = used ? Array.from(used.changes) : this.registers.allNames();
+		const results = used ? this.registers.results(target.value) : [];
+		const halves = new Set(Array.from(pairs.values()).flat());
+		// a pair is set by the call only when it is a result: otherwise its halves are
+		const isPair = name => pairs.has(name) && results.includes(name);
+		const fromPair = all.filter(isPair).flatMap(name => pairs.get(name));
+		const changed = all.filter(name => isPair(name) || (!pairs.has(name) && !fromPair.includes(name)));
+		this.push({
+			kind: 'call',
+			target,
+			name: info ? info.name : null,
+			args: args.map(variable),
+			hidden: [],
+			sp: null,
+			stack: null,
+			defs: Array.from(new Set(changed.concat(Array.from(this.system)))),
+			// the function returns the first result (see main.js)
+			rets: used ? results.slice(0, 1) : changed.filter(name => !halves.has(name)).concat(changed.filter(name => halves.has(name))),
+		});
+		const cast = x => ({ op: 'cast', bits: this.printer.width(x) / 2, fill: { op: 'b0' }, x });
+		all.filter(name => pairs.has(name)).forEach(name => {
+			const [low, high] = pairs.get(name);
+			const bits = this.printer.regs.get(low);
+			if (isPair(name)) {
+				const x = { op: 'shiftr', fill: { op: 'b0' }, x: variable(name), y: { op: 'bitv', bits: 8, value: BigInt(bits) } };
+				this.push({ kind: 'assign', name: high, x: cast(x), bits });
+				this.push({ kind: 'assign', name: low, x: cast(variable(name)), bits });
+			} else {
+				this.push({ kind: 'assign', name, x: { op: 'append', x: variable(high), y: variable(low) }, bits: this.printer.regs.get(name) });
+			}
+		});
+		all.forEach(name => this.defined.delete(name));
 	}
 
 	/**

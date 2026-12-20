@@ -411,7 +411,8 @@ export default class ILPrinter {
 
 	/**
 	 * Concatenation of two bitvectors (x is the high part):
-	 * APPEND(x, y) => ((uintN_t)x << width(y)) | y, with N = width(x) + width(y).
+	 * APPEND(x, y) => ((uintN_t)x << width(y)) | y, with N = width(x) + width(y);
+	 * a constant high part is already shifted: APPEND(0xff, c) => 0xff00 | (uint16_t)c
 	 */
 	append(e) {
 		const high = this.width(e.x);
@@ -421,7 +422,8 @@ export default class ILPrinter {
 		}
 		const bits = high + low;
 		const zext = x => ({ op: 'cast', bits, fill: { op: 'b0' }, x });
-		const shifted = { op: 'shiftl', fill: { op: 'b0' }, x: zext(e.x), y: { op: 'bitv', bits: 32, value: BigInt(low) } };
+		const isConstant = e.x.op === 'bitv' && bits <= 64;
+		const shifted = isConstant ? { op: 'bitv', bits, value: e.x.value << BigInt(low) } : { op: 'shiftl', fill: { op: 'b0' }, x: zext(e.x), y: { op: 'bitv', bits: 32, value: BigInt(low) } };
 		if (e.y.op === 'bitv' && e.y.value === 0n) {
 			return this.node(shifted);
 		}

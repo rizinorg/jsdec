@@ -35,6 +35,8 @@
  *   inlineCall(target, address) => the effect of the called function, which replaces the call at
  *                                  the address, or null
  *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   usesRegisters => true when there is no calling convention: the arguments and the results are
+ *                    the registers which the functions really use (see registers.js)
  *   stackBias => offset of the top of the stack from the stack pointer
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
@@ -57,6 +59,7 @@ import V850 from './arch.v850.js';
 import TRICORE from './arch.tricore.js';
 import M68K from './arch.m68k.js';
 import XTENSA from './arch.xtensa.js';
+import GB from './arch.gb.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -169,6 +172,8 @@ function rulesOf(arch, bits) {
 			return XTENSA(HELPERS);
 		case 'hexagon':
 			return HEXAGON();
+		case 'gb':
+			return GB(HELPERS);
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -292,6 +297,10 @@ export default class ArchRules {
 
 	get entry() {
 		return this.rules.entry || null;
+	}
+
+	get usesRegisters() {
+		return !!this.rules.usesRegisters;
 	}
 
 	get packets() {

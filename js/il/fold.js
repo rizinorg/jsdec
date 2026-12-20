@@ -265,6 +265,15 @@ function distribute(n) {
 	return pure({ op: 'ite', cond, x: t, y: f });
 }
 
+// x when the two values are its high and its low part: (uint8_t)(x >> 8), (uint8_t)x
+function joinHalves(high, low) {
+	const isCut = e => e.op === 'cast' && !!e.x && deepWidth(e.x) === 2 * e.bits;
+	if (!isCut(high) || !isCut(low) || high.bits !== low.bits || high.x.op !== 'shiftr' || !isConst(high.x.y) || high.x.y.value !== BigInt(high.bits)) {
+		return null;
+	}
+	return equal(high.x.x, low.x) ? low.x : null;
+}
+
 /**
  * Shift by a constant with a constant fill bit, when the value is constant or
  * completely shifted out (which is undefined in C).
@@ -272,6 +281,12 @@ function distribute(n) {
 function shift(n) {
 	const { x, y } = n;
 	const bits = deepWidth(x);
+	if (bits && isConst(y) && y.value === 1n && n.fill && n.fill.op === (n.op === 'shiftl' ? 'msb' : 'lsb') && equal(n.fill.x, x)) {
+		// the bit shifted out goes to the other side: a rotate
+		const zero = { op: 'b0' };
+		const other = { op: n.op === 'shiftl' ? 'shiftr' : 'shiftl', fill: zero, x, y: bitv(BigInt(bits) - 1n, y.bits) };
+		return bits > 1 && BigInt(bits) - 1n <= mask(y.bits) ? { op: 'logor', x: Object.assign({}, n, { fill: zero }), y: other } : n;
+	}
 	if (!bits || !isConst(y) || !isBool(n.fill)) {
 		return n;
 	}
@@ -817,6 +832,10 @@ function pure(e) {
 		case 'lognot':
 			return isConst(x) ? bitv(~x.value, x.bits) : n;
 		case 'is_zero':
+			if (x && x.op === 'logor') {
+				const whole = joinHalves(x.x, x.y) || joinHalves(x.y, x.x);
+				return whole ? pure({ op: 'is_zero', x: whole }) : n;
+			}
 			return isConst(x) ? bool(x.value === 0n) : n;
 		case 'msb':
 			return isConst(x) ? bool((x.value >> BigInt(x.bits - 1)) & 1n) : n;

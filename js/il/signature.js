@@ -61,8 +61,19 @@ export default class Signature {
 			}
 			return a;
 		});
+		this.sizes = regs;
 		// names of the arguments => bits
 		this.names = new Map(this.args.map(a => [a.name, a.bits]));
+	}
+
+	/**
+	 * The arguments are in these registers: there is no calling convention (see registers.js).
+	 */
+	useRegisters(names) {
+		if (!this.args.length && !this.ret) {
+			this.args = names.map(name => ({ name, before: uint(this.sizes.get(name)) + ' ', after: '', bits: this.sizes.get(name), size: this.sizes.get(name), reg: null }));
+			this.names = new Map(this.args.map(a => [a.name, a.bits]));
+		}
 	}
 
 	get returnsVoid() {

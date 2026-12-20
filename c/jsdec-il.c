@@ -485,13 +485,25 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
 }
 
 /**
- * Returns the function at the current offset as
+ * Returns the function at the current offset, or the one which starts at the address given as
+ * argument (null when there is none), as
  * { name, entry, blocks: [{ address, jump, fail, cases, ops: [{ offset, size, type, disasm, il }] }] }
  * with the blocks sorted by address.
  */
 RIZIN_NATIVE(il_graph) {
-	RIZIN_CHECK_ARGC(0);
-	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
+	RzAnalysisFunction *fcn = NULL;
+	if (argc > 0) {
+		ut64 addr = 0;
+		if (!js_to_ut64(ctx, argv[0], &addr)) {
+			return JS_EXCEPTION;
+		}
+		fcn = rz_analysis_get_function_at(core->analysis, addr);
+		if (!fcn) {
+			return JS_NULL;
+		}
+	} else {
+		fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
+	}
 	if (!fcn) {
 		return JS_ThrowInternalError(ctx, "Cannot find function at 0x%08" PFMT64x, core->offset);
 	}
@@ -517,6 +529,39 @@ RIZIN_NATIVE(il_graph) {
 	js_set_ut64(ctx, graph, "entry", fcn->addr);
 	JS_SetPropertyStr(ctx, graph, "blocks", blocks);
 	return graph;
+}
+
+/**
+ * Returns the calls to the address as [{ caller, offset }], where caller is the address of the
+ * function with the call.
+ */
+RIZIN_NATIVE(il_callers) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	JSValue array = JS_NewArray(ctx);
+	st64 index = 0;
+	RzList *xrefs = rz_analysis_xrefs_get_to(core->analysis, addr);
+	RzListIter *iter;
+	RzAnalysisXRef *xref;
+	rz_list_foreach (xrefs, iter, xref) {
+		if (xref->type != RZ_ANALYSIS_XREF_TYPE_CALL) {
+			continue;
+		}
+		RzList *functions = rz_analysis_get_functions_in(core->analysis, xref->from);
+		const RzAnalysisFunction *fcn = rz_list_first_val(functions);
+		if (fcn) {
+			JSValue item = JS_NewObject(ctx);
+			js_set_ut64(ctx, item, "caller", fcn->addr);
+			js_set_ut64(ctx, item, "offset", xref->from);
+			js_array_push(ctx, array, &index, item);
+		}
+		rz_list_free(functions);
+	}
+	rz_list_free(xrefs);
+	return array;
 }
 
 /* ------------------------------------------------------------------------- */
