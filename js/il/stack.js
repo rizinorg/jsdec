@@ -342,6 +342,8 @@ export default class StackVariables {
 		// size (bits) of the variable of an escape, 0 for the arrays.
 		const sizeOf = e => (e.slot ? Number(e.slot.size) * 8 : this.objectSize(e.at) ? 0 : 8);
 		const objects = new Map(this.escapes.filter(e => !e.slot).map(e => [position(e.at), e]));
+		// the stores become assignments at the end: their value can be a load or an address to rewrite.
+		const stores = [];
 		this.accesses.forEach(a => {
 			const slot = this.slots.get(position(a.at));
 			if (!slot || !slot.kind) {
@@ -365,13 +367,7 @@ export default class StackVariables {
 			}
 			result.promoted.set(slot.name, bits);
 			if (a.store) {
-				const s = a.store;
-				s.kind = 'assign';
-				s.name = slot.name;
-				s.x = s.value;
-				s.bits = bits;
-				delete s.key;
-				delete s.value;
+				stores.push({ s: a.store, name: slot.name, bits });
 				return;
 			}
 			a.parent[a.k] = { op: 'var', name: slot.name, kind: 'local', bits };
@@ -392,6 +388,14 @@ export default class StackVariables {
 			} else if (!def) {
 				e.parent[e.k] = address;
 			}
+		});
+		stores.forEach(({ s, name, bits }) => {
+			s.kind = 'assign';
+			s.name = name;
+			s.x = s.value;
+			s.bits = bits;
+			delete s.key;
+			delete s.value;
 		});
 		return result;
 	}

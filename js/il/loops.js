@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * Evaluates the loops within an instruction (RzIL repeat) which only depend on
- * constants set by the same instruction, i.e. the rotate masks of PowerPC:
- *   m = 0; while (mstart != mstop) { m |= bit (mstart); mstart = (mstart + 1) % 64; }
- * The loop is replaced with the final values of its variables.
+ * Evaluates the control flow within an instruction which only depends on
+ * constants set by the same instruction:
+ * - the loops (RzIL repeat), i.e. the rotate masks of PowerPC:
+ *     m = 0; while (mstart != mstop) { m |= bit (mstart); mstart = (mstart + 1) % 64; }
+ *   are replaced with the final values of their variables;
+ * - the branches with a known condition are replaced with the side which is
+ *   executed, and the destinations of the jumps with their value, i.e. hexagon:
+ *     flag = true; target = pc + 8; if (flag) { jmp target } else { jmp next }
  */
 
 import Fold from './fold.js';
@@ -46,10 +50,21 @@ function run(loop, constants) {
 	return null;
 }
 
+// constants known after a branch: the ones which are the same on both sides.
+function merge(constants, t, f) {
+	constants.clear();
+	t.forEach((x, name) => {
+		if (f.has(name) && Fold.equal(x, f.get(name))) {
+			constants.set(name, x);
+		}
+	});
+}
+
+// returns the effect without what was evaluated; constants (name => value) is updated.
 function visit(e, constants) {
 	switch (e.op) {
 		case 'seq':
-			return Object.assign({}, e, { list: e.list.map(x => visit(x, constants)) });
+			return Object.assign({}, e, { list: e.list.flatMap(x => flatten(visit(x, constants))) });
 		case 'set': {
 			const x = Fold.pure(replaceVars(e.x, constants));
 			if (isConstant(x)) {
@@ -58,6 +73,20 @@ function visit(e, constants) {
 				constants.delete(e.name);
 			}
 			return e;
+		}
+		case 'branch': {
+			const cond = Fold.pure(replaceVars(e.cond, constants));
+			if (cond.op === 'b1' || cond.op === 'b0') {
+				return visit(cond.op === 'b1' ? e.t : e.f, constants);
+			}
+			const [onTrue, onFalse] = [new Map(constants), new Map(constants)];
+			const n = Object.assign({}, e, { t: visit(e.t, onTrue), f: visit(e.f, onFalse) });
+			merge(constants, onTrue, onFalse);
+			return n;
+		}
+		case 'jmp': {
+			const dst = Fold.pure(replaceVars(e.dst, constants));
+			return dst.op === 'bitv' ? Object.assign({}, e, { dst }) : e;
 		}
 		case 'repeat': {
 			const list = run(e, constants);
@@ -74,13 +103,9 @@ function visit(e, constants) {
 	return e;
 }
 
-function hasLoop(e) {
-	return e.op === 'repeat' || (e.op === 'seq' && e.list.some(hasLoop));
-}
-
 /**
- * Evaluates the constant loops of the RzIL of an instruction; returns a new object.
+ * Evaluates the constant control flow of the RzIL of an instruction; returns a new object.
  */
-export default function evaluateLoops(il) {
-	return il && hasLoop(il) ? visit(il, new Map()) : il;
+export default function evaluateConstants(il) {
+	return il ? visit(il, new Map()) : il;
 }

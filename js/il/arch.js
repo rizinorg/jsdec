@@ -15,6 +15,7 @@
  *   scan(list) => receives the RzIL of all the instructions of the function, before
  *                 the other rules are applied
  *   effect(il) => the replacement of the whole effect of the instruction
+ *   packets => true when the first instruction of a packet has the RzIL of all of them
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  * Everything else is generic and must not be added here.
@@ -26,6 +27,7 @@ import ARM64 from './arch.arm64.js';
 import RISCV from './arch.riscv.js';
 import PPC from './arch.ppc.js';
 import SUPERH from './arch.sh.js';
+import HEXAGON from './arch.hexagon.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -124,6 +126,8 @@ function rulesOf(arch, bits) {
 			return RISCV(HELPERS);
 		case 'ppc':
 			return PPC();
+		case 'hexagon':
+			return HEXAGON();
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -186,6 +190,10 @@ export default class ArchRules {
 	constructor(arch, bits) {
 		this.bits = bits;
 		this.rules = rulesOf(arch, bits);
+	}
+
+	get packets() {
+		return !!this.rules.packets;
 	}
 
 	/**

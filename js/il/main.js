@@ -19,7 +19,7 @@ import Fold from './fold.js';
 import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
-import evaluateLoops from './loops.js';
+import evaluateConstants from './loops.js';
 import Widths from './widths.js';
 import Assembly from './assembly.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
@@ -81,7 +81,7 @@ const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, 
 class Block {
 	constructor(block, addresses, rules, widths) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(widths.apply(evaluateLoops(rules.apply(op.il))))) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(widths.apply(evaluateConstants(rules.apply(op.il))))) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;
@@ -103,6 +103,9 @@ class Block {
 		this.slots = [];
 		// jump table with a bounds check: { cond, dst }
 		this.switchGuard = null;
+		if (rules.packets) {
+			this.splitPackets();
+		}
 		this.dropFallThrough();
 		this.reorderDelaySlots();
 		this.terminal();
@@ -110,6 +113,33 @@ class Block {
 
 	get conditional() {
 		return this.fail !== undefined;
+	}
+
+	/**
+	 * The jump of a packet is moved from its first instruction, which has the RzIL
+	 * of the whole packet, to the call or to the last instruction of the packet;
+	 * the other effects (i.e. the arguments of the call) stay before it.
+	 */
+	splitPackets() {
+		const isEmpty = op => !!op.il && !op.synthetic && flatten(op.il).every(isNop);
+		const ops = [];
+		for (let i = 0; i < this.ops.length; i++) {
+			const op = this.ops[i];
+			const list = flatten(op.il);
+			const jump = list.length && hasJump(list[list.length - 1]) ? list.pop() : null;
+			const packet = [op];
+			while (jump && i + 1 < this.ops.length && isEmpty(this.ops[i + 1])) {
+				packet.push(this.ops[++i]);
+			}
+			const owner = packet.find(x => x.call) || packet[packet.length - 1];
+			if (!jump || !list.length || (owner === op && !op.call)) {
+				ops.push(...packet);
+				continue;
+			}
+			ops.push(Object.assign({}, op, { call: false, il: { op: 'seq', list } }));
+			ops.push(...packet.filter(x => x !== op || x === owner).map(x => (x === owner ? Object.assign({}, x, { il: jump }) : x)));
+		}
+		this.ops = ops;
 	}
 
 	/**
