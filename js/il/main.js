@@ -21,6 +21,7 @@ import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateConstants from './loops.js';
 import Widths from './widths.js';
+import Signature from './signature.js';
 import Assembly from './assembly.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
 
@@ -456,6 +457,11 @@ class Decompiler {
 				writes(op.il).forEach(name => used.add(name));
 			}));
 		}
+		this.signature = new Signature(rizin.il_signature(), new Set(context.regs.map(r => r.name)), this.printer.regs, rules);
+		this.renameTemporaries(this.signature.names);
+		this.printer.setParams(this.signature.names);
+		this.returned = rules.returned(context.ret, this.signature.returnsPointer);
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, params: this.signature.stack, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))));
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
@@ -467,18 +473,58 @@ class Decompiler {
 	}
 
 	/**
-	 * Adds the values of the flags at the start of the function, when it reads the
-	 * register they belong to (the unused ones are removed with the dead code).
+	 * Renames the variables of the IL (i.e. a and b of the ARM lifter) with the name of an
+	 * argument, which has a meaning for the user.
+	 */
+	renameTemporaries(params) {
+		const ils = Array.from(this.blocks.values()).flatMap(b => b.ops.map(op => op.il).concat(b.tail || [], b.cond || [], b.switchGuard ? [b.switchGuard.cond, b.switchGuard.dst] : []));
+		const used = new Set();
+		const visit = (e, fn) => {
+			if (e && typeof e === 'object') {
+				if (typeof e.name === 'string') {
+					fn(e);
+				}
+				Object.keys(e).forEach(k => k !== 'op' && visit(e[k], fn));
+			}
+		};
+		ils.forEach(il => visit(il, e => used.add(e.name)));
+		const renamed = new Map();
+		params.forEach((_, name) => {
+			let unique = name + '_tmp';
+			for (let i = 2; used.has(unique) || params.has(unique) || this.printer.regs.has(unique); i++) {
+				unique = name + '_tmp' + i;
+			}
+			if (used.has(name)) {
+				renamed.set(name, unique);
+				used.add(unique);
+			}
+		});
+		if (!renamed.size) {
+			return;
+		}
+		// the same node can be in more than one place: it is renamed once.
+		const nodes = new Set();
+		ils.forEach(il => visit(il, e => renamed.has(e.name) && nodes.add(e)));
+		nodes.forEach(e => {
+			e.name = renamed.get(e.name);
+		});
+	}
+
+	/**
+	 * Adds the values of the registers of the arguments at the start of the function, and the
+	 * ones of the flags when it reads the register they belong to (the unused ones are
+	 * removed with the dead code).
 	 */
 	setEntryValues(entry) {
 		const block = this.blocks.get(this.graph.entry);
 		const isUsed = entry && Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(entry.status)));
 		// in a loop the values would be set again
 		const isTarget = b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).includes(this.graph.entry);
-		if (!isUsed || !block || !block.ops.length || Array.from(this.blocks.values()).some(isTarget)) {
+		if (!block || !block.ops.length || Array.from(this.blocks.values()).some(isTarget)) {
 			return;
 		}
-		block.stmts.unshift(...entry.values.map(({ name, x }) => ({ kind: 'assign', name, x: Fold.pure(x), bits: 1, local: false, op: block.ops[0] })));
+		const values = this.signature.registers().concat(isUsed ? entry.values.map(v => Object.assign({ bits: 1 }, v)) : []);
+		block.stmts.unshift(...values.map(({ name, x, bits }) => ({ kind: 'assign', name, x: Fold.pure(x), bits, local: false, isEntry: true, op: block.ops[0] })));
 	}
 
 	/**
@@ -702,6 +748,15 @@ class Decompiler {
 		}
 	}
 
+	// false when the returned register has the value it had at the start of the function.
+	returnsValue(t) {
+		if (!t.x) {
+			return false;
+		}
+		// an argument is returned as it is only when the function is known to return something.
+		return !this.ssa.isEntryValue(t.x) || (!!this.signature.ret && this.printer.params.has(t.x.name));
+	}
+
 	terminator(t, ind) {
 		if (!t) {
 			return [];
@@ -709,7 +764,7 @@ class Decompiler {
 		const printer = this.printer;
 		switch (t.kind) {
 			case 'return':
-				if (!t.x || this.ssa.isEntryValue(t.x)) {
+				if (!this.returnsValue(t)) {
 					return [cat(ind, kw('return'), ';')];
 				}
 				return [cat(ind, kw('return'), ' ', printer.expr(t.x), ';')];
@@ -815,8 +870,9 @@ class Decompiler {
 		if (locals.length > 0) {
 			locals.push(cat(''));
 		}
-		const VOID = tok(K.type, 'void');
-		return [cat(VOID, ' ', tok(K.function, this.graph.name), ' (', VOID, ') {')].concat(locals, body, [cat('}')]);
+		const returns = Array.from(this.blocks.values()).some(b => b.term && b.term.kind === 'return' && this.returnsValue(b.term));
+		const header = this.signature.declaration(this.graph.name, returns ? this.printer.regs.get(this.returned) || 0 : 0);
+		return [header].concat(locals, body, [cat('}')]);
 	}
 }
 

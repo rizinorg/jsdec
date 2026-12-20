@@ -95,6 +95,18 @@ export default class ILPrinter {
 		}
 		// let and local variables widths
 		this.locals = new Map();
+		// names of the arguments of the function
+		this.params = new Set();
+	}
+
+	/**
+	 * Adds the arguments of the function: Map of name => bits.
+	 */
+	setParams(params) {
+		params.forEach((bits, name) => {
+			this.params.add(name);
+			this.locals.set(name, bits);
+		});
 	}
 
 	/**

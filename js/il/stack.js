@@ -187,6 +187,10 @@ export default class StackVariables {
 			const block = this.ssa.blocks.get(a);
 			const stmts = block.stmts.concat(block.term ? [block.term] : []);
 			for (const s of stmts) {
+				if (s.kind === 'live') {
+					// like the hidden registers of a call, they are not accesses.
+					continue;
+				}
 				if (s.kind === 'effect') {
 					if (s.uses.some(stackish) || s.uses.some(u => u.name === this.sp)) {
 						return false;
@@ -292,9 +296,16 @@ export default class StackVariables {
 	// names of the slots and of the escaping addresses (unique).
 	names(list) {
 		const used = new Map();
-		const name = (off, anchor) => {
+		// the arguments on the stack have their own names. When an argument comes in a register,
+		// its slot is a copy: they share the name only if the slot is a simple variable, which
+		// has versions (the memory of an object can change while the register does not).
+		const argument = (off, anchor, isVariable) => {
+			const param = anchor ? null : this.ssa.params.get(off);
+			return param && (isVariable || !param.isCopy) ? param.name : null;
+		};
+		const name = (off, anchor, isVariable) => {
 			const id = (anchor || '') + '@' + off;
-			let base = hexName(off);
+			const base = argument(off, anchor, isVariable) || hexName(off);
 			let n = base;
 			for (let i = 1; used.has(n) && used.get(n) !== id; i++) {
 				n = base + '_' + i;
@@ -303,11 +314,11 @@ export default class StackVariables {
 			return n;
 		};
 		list.filter(s => s.kind).forEach(s => {
-			s.name = name(s.off, s.anchor);
+			s.name = name(s.off, s.anchor, s.kind === 'promoted');
 		});
 		this.escapes.forEach(e => {
 			const slot = this.slots.get((e.at.anchor || '') + '@' + e.at.off);
-			e.name = slot && slot.name ? slot.name : name(e.at.off, e.at.anchor);
+			e.name = slot && slot.name ? slot.name : name(e.at.off, e.at.anchor, false);
 			e.slot = slot && slot.kind ? slot : null;
 		});
 	}

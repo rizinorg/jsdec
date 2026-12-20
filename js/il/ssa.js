@@ -34,6 +34,8 @@ function roots(s) {
 				(s.hidden || []).map((_, i) => [s.hidden, i]),
 				s.sp ? [[s, 'sp']] : []
 			);
+		case 'live':
+			return s.uses.map((_, i) => [s.uses, i]);
 		case 'effect':
 			return s.uses.map((_, i) => [s.uses, i]).concat(s.cond ? [[s, 'cond']] : []);
 		case 'switch':
@@ -51,6 +53,8 @@ function roots(s) {
 function inlineRoots(s) {
 	if (s.kind === 'effect') {
 		return s.cond ? [[s, 'cond']] : [];
+	} else if (s.kind === 'live') {
+		return [];
 	} else if (s.kind === 'call') {
 		// the hidden registers are not printed.
 		return roots(s).filter(([o]) => o !== s.hidden);
@@ -61,7 +65,7 @@ function inlineRoots(s) {
 // true when the use of name#ver can receive an inlined expression.
 function canReceive(s, name, ver) {
 	const used = list => list.some(x => x.name === name && x.ver === ver);
-	if (s.kind === 'phi') {
+	if (s.kind === 'phi' || s.kind === 'live') {
 		return false;
 	} else if (s.kind === 'effect') {
 		return !!s.cond && !used(s.uses);
@@ -218,7 +222,7 @@ function isComparison(e) {
 }
 
 function isSideEffect(s) {
-	return s.kind === 'store' || s.kind === 'call' || s.kind === 'effect' || !!s.system;
+	return s.kind === 'store' || s.kind === 'call' || s.kind === 'effect' || s.kind === 'live' || !!s.system;
 }
 
 export default class SSA {
@@ -237,7 +241,12 @@ export default class SSA {
 		this.sp = context.sp;
 		this.stackArgs = !!context.stack_args;
 		this.lr = context.lr;
-		this.ret = context.ret;
+		this.ret = context.returnsVoid ? null : context.returned;
+		this.pc = context.pc;
+		// offset from the entry stack pointer => { name, isCopy } of the argument
+		this.params = context.params || new Map();
+		// isFunction(address) => true when a function starts there
+		this.isFunction = context.isFunction || (() => false);
 		// size of a stack slot in bytes
 		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
 	}
@@ -282,8 +291,13 @@ export default class SSA {
 	}
 
 	run() {
+		const hasLive = this.addLive();
 		this.construct();
+		if (hasLive) {
+			this.keepHiddenWrites();
+		}
 		this.simplify();
+		this.updateLive();
 		if (this.stackArguments()) {
 			this.simplify();
 		}
@@ -292,12 +306,90 @@ export default class SSA {
 		if (this.locals.promoted.size + this.locals.named.size > 0) {
 			this.construct();
 			this.simplify();
+			this.updateLive();
 		}
 		if (this.returns()) {
 			this.construct();
 			this.simplify();
 		}
+		this.blocks.forEach(b => {
+			b.stmts = b.stmts.filter(s => s.kind !== 'live');
+		});
 		this.used = this.uses();
+	}
+
+	/**
+	 * The code outside the function where a block jumps can read any register, so the
+	 * values which are not used by the function are kept there; the flags (less than a
+	 * byte) are not. The destination of an indirect jump is known only after the
+	 * simplifications (see updateLive). Returns false when there are no such jumps.
+	 */
+	addLive() {
+		const isExit = t => !!t && (t.kind === 'goto' || (t.kind === 'tail' && t.target.op === 'bitv' && !this.isFunction(t.target.value)));
+		const exits = Array.from(this.blocks.values()).filter(b => isExit(b.term));
+		if (!exits.length) {
+			return false;
+		}
+		const names = new Set();
+		this.blocks.forEach(b => b.stmts.forEach(s => defsOf(s).forEach(name => names.add(name))));
+		const regs = Array.from(names).filter(name => name !== this.pc && this.printer.regs.get(name) >= 8);
+		exits.forEach(b => b.stmts.push({ kind: 'live', uses: regs.map(name => ({ op: 'var', name, kind: 'global' })), op: b.term.op }));
+		return true;
+	}
+
+	/**
+	 * Keeps at the jumps outside the function only the registers whose writes would not
+	 * be visible, i.e. a0 = 0x1000: the other values are already part of the output.
+	 */
+	keepHiddenWrites() {
+		const uses = this.uses();
+		const isHidden = e => {
+			const k = key(e.name, e.ver);
+			const def = this.defs.get(k);
+			return !!def && (def.kind === 'assign' || def.kind === 'phi') && uses.get(k).every(u => u.stmt.kind === 'live');
+		};
+		this.blocks.forEach(b => {
+			b.stmts.filter(s => s.kind === 'live').forEach(s => {
+				s.uses = s.uses.filter(isHidden);
+			});
+			b.stmts = b.stmts.filter(s => s.kind !== 'live' || s.uses.length > 0);
+		});
+		this.construct();
+	}
+
+	/**
+	 * Removes the registers which are not needed after the function: the ones with the same
+	 * value they had at its start, and all of them when the jump stays in the function, goes
+	 * to another one or its destination is unknown (i.e. a call through a pointer).
+	 */
+	updateLive() {
+		const isEntry = e => {
+			const def = this.defs.get(key(e.name, e.ver));
+			return e.ver === 0 || (!!def && def.kind === 'assign' && (!!def.isEntry || (isVar(def.x) && def.x.name === e.name && def.x.ver === 0)));
+		};
+		let changed = false;
+		this.blocks.forEach(b => {
+			const live = b.stmts.find(s => s.kind === 'live');
+			if (!live) {
+				return;
+			}
+			const dst = b.term.kind === 'tail' ? b.term.target : b.term.x;
+			// 0 is a relocation which is not resolved
+			const isOutside = dst.op === 'bitv' && dst.value !== 0n && !this.blocks.has(dst.value) && !this.isFunction(dst.value);
+			const uses = isOutside ? live.uses.filter(e => !isEntry(e)) : [];
+			if (uses.length === live.uses.length) {
+				return;
+			}
+			changed = true;
+			live.uses = uses;
+			if (!uses.length) {
+				b.stmts = b.stmts.filter(s => s !== live);
+			}
+		});
+		if (changed) {
+			this.construct();
+			this.simplify();
+		}
 	}
 
 	/**
@@ -354,7 +446,7 @@ export default class SSA {
 		// name => bits
 		const temporaries = new Map();
 		const temporary = (name, bits) => {
-			if (bits && !this.printer.regs.has(name)) {
+			if (bits && !this.printer.regs.has(name) && !this.printer.params.has(name)) {
 				temporaries.set(name, Math.max(bits, temporaries.get(name) || 0));
 			}
 		};
@@ -393,7 +485,7 @@ export default class SSA {
 		stack.forEach(v => temporaries.delete(v.name));
 		return stack
 			.concat(Array.from(temporaries).map(([name, bits]) => ({ name, bits, size: null })))
-			.filter(v => names.has(v.name))
+			.filter(v => names.has(v.name) && !this.printer.params.has(v.name))
 			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	}
 

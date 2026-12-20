@@ -9,7 +9,10 @@
  */
 
 export default function sparc() {
+	// the arguments are in the o registers, which become the i ones after save
+	const atCall = name => name.replace(/^i(?=[0-5]$)/, 'o');
 	return {
-		args: names => names.map(name => name.replace(/^i(?=[0-5]$)/, 'o')),
+		args: names => names.map(atCall),
+		parameters: args => args.map(a => Object.assign({}, a, { reg: a.reg ? atCall(a.reg) : a.reg })),
 	};
 }

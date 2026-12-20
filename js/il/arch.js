@@ -17,6 +17,9 @@
  *   effect(il) => the replacement of the whole effect of the instruction
  *   packets => true when the first instruction of a packet has the RzIL of all of them
  *   args(names) => the registers which a caller sets for the arguments of a call
+ *   parameters(args) => the arguments of the function (see signature.js), with the registers
+ *                       where its caller puts them
+ *   returned(reg, isPointer) => the register of the returned value
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
@@ -37,6 +40,7 @@ import SPARC from './arch.sparc.js';
 import V850 from './arch.v850.js';
 import TRICORE from './arch.tricore.js';
 import M68K from './arch.m68k.js';
+import XTENSA from './arch.xtensa.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -143,6 +147,8 @@ function rulesOf(arch, bits) {
 			return TRICORE(HELPERS);
 		case 'm68k':
 			return M68K(HELPERS);
+		case 'xtensa':
+			return XTENSA(HELPERS);
 		case 'hexagon':
 			return HEXAGON();
 		case 'sh':
@@ -215,6 +221,15 @@ export default class ArchRules {
 	// registers set by a caller, from the ones of the calling convention.
 	args(names) {
 		return this.rules.args ? this.rules.args(names) : names;
+	}
+
+	// the arguments of the function with their registers at its start.
+	parameters(args) {
+		return this.rules.parameters ? this.rules.parameters(args) : args;
+	}
+
+	returned(reg, isPointer) {
+		return this.rules.returned ? this.rules.returned(reg, isPointer) : reg;
 	}
 
 	// the registers of the context with the ones added by the rules.

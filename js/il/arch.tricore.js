@@ -55,7 +55,28 @@ export default function tricore(h) {
 		return status.effect(il);
 	}
 
+	// EABI: the pointers are in a4-a7 and the integers in d4-d7 (a pair of them when they are
+	// larger than 32 bits), which the calling conventions of rizin cannot describe.
+	function parameters(args) {
+		const used = { a: 4, d: 4 };
+		let isKnown = true;
+		return args.map(a => {
+			if (!a.exact) {
+				// found by the analysis in the code
+				return a;
+			}
+			isKnown = isKnown && (a.is_pointer || a.bits > 0);
+			const isPair = !a.is_pointer && a.bits > 32;
+			const bank = a.is_pointer ? 'a' : 'd';
+			const index = isPair ? (used.d + 1) & ~1 : used[bank];
+			used[bank] = index + (isPair ? 2 : 1);
+			return Object.assign({}, a, { reg: isKnown && !isPair && index < 8 ? bank + index : null });
+		});
+	}
+
 	return {
+		parameters,
+		returned: (reg, isPointer) => (isPointer ? 'a2' : reg),
 		registers: status.registers,
 		entry: status.entry,
 		system: name => SYSTEM.includes(name),

@@ -10,6 +10,8 @@
  *   { kind: 'call', target, name, args, hidden, sp, stack, defs, ret }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack
+ *   { kind: 'live', uses }                     registers used by the code outside the function
+ *                                              where the block jumps (only within ssa.js)
  *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
  *                                              has its condition in cond
  * Terminators:
@@ -177,6 +179,8 @@ export default class Lowering {
 		const regs = new Set(context.regs.map(r => r.name));
 		this.ret = regs.has(context.ret) ? context.ret : null;
 		this.args = (context.args || []).filter(r => regs.has(r));
+		// register of the value returned by the function, null when it returns nothing
+		this.returned = regs.has(context.returned) && !context.returnsVoid ? context.returned : null;
 		// registers changed by a call (the callee can change also the system ones)
 		this.clobbers = Array.from(new Set([this.ret, context.lr].concat(this.args, Array.from(system)))).filter(r => r && regs.has(r));
 		// all the arguments are on the stack (i.e. cdecl)
@@ -284,7 +288,7 @@ export default class Lowering {
 	hoist(e) {
 		return removeLets(e, (name, x, body) => {
 			let unique = name;
-			for (let i = 2; this.names.has(unique) || this.printer.regs.has(unique); i++) {
+			for (let i = 2; this.names.has(unique) || this.printer.regs.has(unique) || this.printer.params.has(unique); i++) {
 				unique = name + '_' + i;
 			}
 			this.names.add(unique);
@@ -311,7 +315,7 @@ export default class Lowering {
 	jump(block, op, dst) {
 		const x = clone(dst);
 		if (op.ret && x.op !== 'ite') {
-			return { kind: 'return', x: this.ret ? variable(this.ret) : null, op };
+			return { kind: 'return', x: this.returned ? variable(this.returned) : null, op };
 		} else if (x.op === 'bitv') {
 			return { kind: 'tail', target: x, op };
 		} else if (block.cases.length) {

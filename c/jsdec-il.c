@@ -666,6 +666,179 @@ RIZIN_NATIVE(il_callee) {
 	return object;
 }
 
+/* ------------------------------------------------------------------------- */
+/* il_signature: declaration of the current function                         */
+/* ------------------------------------------------------------------------- */
+
+static RzAnalysisVar *signature_find_var(RzAnalysisFunction *fcn, const char *name) {
+	void **it;
+	rz_pvector_foreach (&fcn->vars, it) {
+		RzAnalysisVar *var = *it;
+		if (name && var->name && !strcmp(var->name, name) && rz_analysis_var_is_arg(var)) {
+			return var;
+		}
+	}
+	return NULL;
+}
+
+/**
+ * True for the types which use a general purpose register: pointers, enums and integers
+ * (the class of the basic types can be missing in the database, i.e. int); is_signed is
+ * set when the value is extended with its sign. The size of the pointers in the database
+ * is the one of the instructions (i.e. 16 bits in thumb), so it must not be used.
+ */
+static bool signature_is_scalar(const RzTypeDB *typedb, const RzType *type, bool *is_signed, bool *is_pointer) {
+	*is_signed = false;
+	*is_pointer = false;
+	// the limit avoids endless loops in broken databases.
+	for (size_t i = 0; i < 16 && type; i++) {
+		if (type->kind == RZ_TYPE_KIND_POINTER) {
+			*is_pointer = true;
+			return true;
+		} else if (type->kind != RZ_TYPE_KIND_IDENTIFIER) {
+			return false;
+		}
+		const RzBaseType *base = rz_type_get_base_type(typedb, type);
+		if (!base) {
+			return false;
+		}
+		if (base->kind == RZ_BASE_TYPE_KIND_TYPEDEF) {
+			type = base->type;
+			continue;
+		}
+		if (base->kind == RZ_BASE_TYPE_KIND_ENUM) {
+			return true;
+		}
+		if (base->kind != RZ_BASE_TYPE_KIND_ATOMIC || rz_base_type_is_floating(typedb, base)) {
+			return false;
+		}
+		*is_signed = rz_base_type_is_integral_signed(typedb, base) || (base->name && !strcmp(base->name, "int"));
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Returns an argument: { name, before, after, bits, is_signed, is_pointer, exact, reg?, stack? } where
+ * the declaration is before + name + after, exact is false when the type is only a guess
+ * of the analysis, reg is the register which has it at the start of the function and stack
+ * the offset of its stack slot from the stack pointer at the start of the function.
+ * by_reg is the register of the calling convention, or NULL when it is unknown.
+ */
+static JSValue js_il_argument(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn, const RzCallableArg *arg, bool known, const char *by_reg) {
+	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	JSValue object = JS_NewObject(ctx);
+	js_set_string(ctx, object, "name", arg->name ? arg->name : "");
+	// the identifier can be in the middle of the type, i.e. int (*name)(int)
+	char *decl = rz_type_identifier_declaration_as_string(typedb, arg->type, "@");
+	char *after = decl ? strchr(decl, '@') : NULL;
+	if (after) {
+		*after++ = '\0';
+	}
+	js_set_string(ctx, object, "before", decl ? decl : "");
+	js_set_string(ctx, object, "after", after ? after : "");
+	free(decl);
+
+	RzAnalysisVar *var = signature_find_var(fcn, arg->name);
+	bool exact = known || (var && var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF);
+	bool is_signed = false;
+	bool is_pointer = false;
+	bool scalar = signature_is_scalar(typedb, arg->type, &is_signed, &is_pointer);
+	js_il_set_u32(ctx, object, "bits", scalar ? (ut32)rz_type_db_get_bitsize(typedb, arg->type) : 0);
+	JS_SetPropertyStr(ctx, object, "is_signed", JS_NewBool(ctx, scalar && is_signed));
+	JS_SetPropertyStr(ctx, object, "is_pointer", JS_NewBool(ctx, is_pointer));
+	JS_SetPropertyStr(ctx, object, "exact", JS_NewBool(ctx, exact));
+	if (var && var->storage.type == RZ_ANALYSIS_VAR_STORAGE_STACK) {
+		JS_SetPropertyStr(ctx, object, "stack", JS_NewBigInt64(ctx, var->storage.stack_off));
+	}
+	// the location in the debug data is the one used for most of the function (i.e. a
+	// saved register), which is not where the caller puts the argument.
+	bool is_dwarf = var && var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_DWARF;
+	if (!by_reg && !known && !is_dwarf && var && var->storage.type == RZ_ANALYSIS_VAR_STORAGE_REG) {
+		by_reg = var->storage.reg;
+	}
+	if (by_reg) {
+		js_set_string(ctx, object, "reg", by_reg);
+	}
+	return object;
+}
+
+/**
+ * The declaration in the debug data, which has all the arguments in their order, also the
+ * ones without a location.
+ */
+static RzCallable *callable_from_debug_info(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+	RzAnalysisDebugInfo *info = rz_analysis_get_debug_info(analysis);
+	if (!info) {
+		return NULL;
+	}
+	const RzAnalysisDwarfFunction *function = ht_up_find(info->function_by_addr, fcn->addr, NULL);
+	const RzCallable *callable = function ? ht_up_find(info->callable_by_offset, function->offset, NULL) : NULL;
+	return callable ? rz_type_callable_clone(callable) : NULL;
+}
+
+/**
+ * Returns the declaration of the function at the current offset as { ret?, known, variadic,
+ * args: [argument] } or null; known is true when it comes from the debug data or the types
+ * database, and ret is missing when the returned type is unknown.
+ */
+RIZIN_NATIVE(il_signature) {
+	RIZIN_CHECK_ARGC(0);
+	RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, core->offset, -1);
+	if (!fcn) {
+		return JS_NULL;
+	}
+	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	bool has_debug_info = !!callable;
+	if (!callable) {
+		callable = callable_from_types(core->analysis, fcn);
+	}
+	bool known = !!callable;
+	if (!callable) {
+		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	}
+	if (!callable) {
+		return JS_NULL;
+	}
+	JSValue object = JS_NewObject(ctx);
+	char *ret = callable->ret ? rz_type_as_string(typedb, callable->ret) : NULL;
+	if (ret) {
+		js_set_string(ctx, object, "ret", ret);
+		free(ret);
+	} else if (has_debug_info) {
+		// DWARF has no type for the functions which return nothing.
+		js_set_string(ctx, object, "ret", "void");
+	}
+	JS_SetPropertyStr(ctx, object, "known", JS_NewBool(ctx, known));
+	JS_SetPropertyStr(ctx, object, "variadic", JS_NewBool(ctx, callable->has_unspecified_parameters));
+
+	const char *cc = fcn->cc ? fcn->cc : rz_analysis_cc_default(core->analysis);
+	// the registers are the ones of the calling convention only up to the first
+	// argument which does not use a single general purpose register.
+	size_t max = known && cc ? RZ_MAX(rz_analysis_cc_max_arg(core->analysis, cc), 0) : 0;
+	JSValue args = JS_NewArray(ctx);
+	st64 index = 0;
+	size_t count = callable->args ? rz_pvector_len(callable->args) : 0;
+	for (size_t i = 0; i < count; i++) {
+		const RzCallableArg *arg = rz_pvector_at(callable->args, i);
+		if (!arg || !arg->type) {
+			max = 0;
+			continue;
+		}
+		bool is_signed = false;
+		bool is_pointer = false;
+		if (!signature_is_scalar(typedb, arg->type, &is_signed, &is_pointer)) {
+			max = 0;
+		}
+		const char *reg = i < max ? rz_analysis_cc_arg(core->analysis, cc, i) : NULL;
+		js_array_push(ctx, args, &index, js_il_argument(ctx, core, fcn, arg, known, reg));
+	}
+	JS_SetPropertyStr(ctx, object, "args", args);
+	rz_type_callable_free(callable);
+	return object;
+}
+
 /**
  * True when the memory is read only: the permissions of the section are used
  * when the binary has sections, because the maps of the writable segments can
