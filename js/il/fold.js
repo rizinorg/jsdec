@@ -529,33 +529,39 @@ function pure(e) {
 				return { op: NEGATED[x.op], x: x.y, y: x.x, mirror: !x.mirror };
 			}
 			return isBool(x) ? bool(x.op === 'b0') : n;
-		case 'and':
-			if (combine(n)) {
-				return pure(combine(n));
+		case 'and': {
+			const combined = combine(n);
+			if (combined) {
+				return pure(combined);
 			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b1' ? o : c;
 			}
 			return n;
-		case 'or':
-			if (combine(n)) {
-				return pure(combine(n));
+		}
+		case 'or': {
+			const combined = combine(n);
+			if (combined) {
+				return pure(combined);
 			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b0' ? o : c;
 			}
 			return n;
-		case 'xor':
-			if (cancel(n)) {
-				return cancel(n);
+		}
+		case 'xor': {
+			const other = cancel(n);
+			if (other) {
+				return other;
 			}
 			if (isBool(x) || isBool(y)) {
 				const [c, o] = isBool(x) ? [x, y] : [y, x];
 				return c.op === 'b0' ? o : pure({ op: 'inv', x: o });
 			}
 			return n;
+		}
 		case 'load':
 		case 'loadw': {
 			// loads from constant memory (i.e. literal pools)

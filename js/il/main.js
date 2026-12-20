@@ -98,12 +98,30 @@ class Block {
 		this.slots = [];
 		// jump table with a bounds check: { cond, dst }
 		this.switchGuard = null;
+		this.dropFallThrough();
 		this.reorderDelaySlots();
 		this.terminal();
 	}
 
 	get conditional() {
 		return this.fail !== undefined;
+	}
+
+	/**
+	 * Some lifters (i.e. hexagon, for each packet) end also the instructions in the
+	 * middle of a block with a jump to the next one, which does nothing.
+	 */
+	dropFallThrough() {
+		this.ops.forEach((op, i) => {
+			const next = this.ops[i + 1];
+			if (!next || !op.il || op.call || op.delay || !jumpsTo(op.il, next.offset)) {
+				return;
+			}
+			const list = flatten(op.il);
+			if (list[list.length - 1].op === 'jmp' && !list.some(e => e.op === 'store' || e.op === 'storew')) {
+				op.il = { op: 'seq', list: list.slice(0, -1) };
+			}
+		});
 	}
 
 	/**
@@ -320,7 +338,7 @@ class Block {
 }
 
 class Decompiler {
-	constructor(context, graph) {
+	constructor(context, graph, options) {
 		this.graph = graph;
 		this.context = context;
 		const widths = new Widths(context);
@@ -328,13 +346,19 @@ class Decompiler {
 		const addresses = new Set(graph.blocks.map(b => b.address));
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
-		this.blocks.forEach(b => this.skipDelaySlotBlock(b));
+		const preds = new Map();
+		this.blocks.forEach(b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).forEach(a => {
+			if (a !== undefined) {
+				preds.set(a, (preds.get(a) || new Set()).add(b.address));
+			}
+		}));
+		this.blocks.forEach(b => this.skipDelaySlotBlock(b, preds));
 		this.splitExits();
 		// structurer node of the condition of a conditional block with statements
 		this.condNodes = new Map();
 		this.labels = new Set();
 		this.printed = new Set();
-		this.asm = rizin.config_bool('jsdec.asm');
+		this.asm = options.assembly;
 		const lowering = new Lowering(this.printer, context);
 		this.blocks.forEach(b => lowering.block(b));
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
@@ -347,8 +371,9 @@ class Decompiler {
 	/**
 	 * The fail edge of a branch with delay slots goes to a block made only of
 	 * the delay slots, which are already part of the branching block.
+	 * preds: address => addresses of the blocks which jump to it (updated).
 	 */
-	skipDelaySlotBlock(block) {
+	skipDelaySlotBlock(block, preds) {
 		if (!block.conditional || !block.slots.length || block.fail !== block.slots[0].offset) {
 			return;
 		}
@@ -360,6 +385,8 @@ class Decompiler {
 		}
 		if (fail.ops.length === slots && !fail.conditional && fail.jump !== undefined) {
 			// the fail block is made only of the delay slots.
+			preds.get(fail.address).delete(block.address);
+			preds.get(fail.jump).add(block.address);
 			block.fail = fail.jump;
 			if (block.fail === block.jump) {
 				block.fail = undefined;
@@ -367,8 +394,7 @@ class Decompiler {
 			}
 			return;
 		}
-		const preds = Array.from(this.blocks.values()).filter(b => b.jump === fail.address || b.fail === fail.address || b.cases.some(c => c.jump === fail.address));
-		if (preds.length === 1 && fail.ops.length > slots) {
+		if (preds.get(fail.address).size === 1 && fail.ops.length > slots) {
 			// the delay slots are already executed by the branching block.
 			fail.ops.splice(0, slots);
 		}
@@ -412,8 +438,8 @@ class Decompiler {
 		return cat(ind.slice(INDENT.length), this.label(node), ':');
 	}
 
-	// labels used by the statements (the ones of the structurer are found by collect).
-	collectLabels() {
+	// adds the labels used by the statements of a block (the ones of the structurer are found by collect).
+	collectLabels(b) {
 		const jumps = e => {
 			if (!e || typeof e !== 'object') {
 				return;
@@ -423,14 +449,34 @@ class Decompiler {
 			}
 			Object.keys(e).forEach(k => k !== 'op' && jumps(e[k]));
 		};
-		this.blocks.forEach(b => {
-			b.stmts.forEach(s => s.kind === 'effect' && jumps(s.il));
-			if (b.term && (b.term.kind === 'goto' || b.term.kind === 'tail')) {
-				jumps({ op: 'jmp', dst: b.term.x || b.term.target });
-			} else if (b.term && b.term.kind === 'switch') {
-				b.cases.forEach(c => this.labels.add(c.jump));
+		b.stmts.forEach(s => s.kind === 'effect' && jumps(s.il));
+		if (b.term && (b.term.kind === 'goto' || b.term.kind === 'tail')) {
+			jumps({ op: 'jmp', dst: b.term.x || b.term.target });
+		} else if (b.term && b.term.kind === 'switch') {
+			b.cases.forEach(c => jumps({ op: 'jmp', dst: { op: 'bitv', value: c.jump } }));
+		}
+	}
+
+	/**
+	 * Adds the labels of all the printed blocks and returns the addresses of the
+	 * blocks which are not in the AST but are the destination of a label (i.e.
+	 * switch cases), with the ones they reach.
+	 */
+	unreached(emitted) {
+		const found = new Set();
+		this.blocks.forEach((b, a) => emitted.has(a) && this.collectLabels(b));
+		// the labels added while iterating are visited too.
+		for (const node of this.labels) {
+			const address = this.blockOf(node);
+			if (emitted.has(address) || found.has(address)) {
+				continue;
 			}
-		});
+			found.add(address);
+			const block = this.blocks.get(address);
+			this.collectLabels(block);
+			[block.jump, block.fail].forEach(x => x !== undefined && this.labels.add(x));
+		}
+		return Array.from(this.blocks.keys()).filter(a => found.has(a));
 	}
 
 	// address of the block of a structurer node (a block, or the condition of one).
@@ -456,7 +502,8 @@ class Decompiler {
 				text = null;
 			}
 			if (text !== null) {
-				return tok(K.string, '"' + text + '"');
+				// the text is already escaped, except for the quotes.
+				return tok(K.string, '"' + text.replace(/\\.|"/g, c => (c === '"' ? '\\"' : c)) + '"');
 			}
 		}
 		return this.printer.expr(x);
@@ -564,7 +611,7 @@ class Decompiler {
 		}
 	}
 
-	// statements of a block; the disassembly is added when jsdec.asm is true.
+	// statements of a block; the disassembly is added when it is enabled (jsdec.asm or --assembly).
 	lines(block, ind) {
 		const lines = [];
 		let op = null;
@@ -593,7 +640,8 @@ class Decompiler {
 		const flow = [];
 		this.blocks.forEach(b => {
 			if (!b.conditional || b.pure) {
-				flow.push({ address: b.address, jump: b.jump, fail: b.fail });
+				const terminates = !!b.term && (['return', 'tail', 'goto'].includes(b.term.kind) || (b.term.kind === 'switch' && !b.term.guard));
+				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates });
 				return;
 			}
 			// statements first, then the condition (which can be part of a cluster).
@@ -609,19 +657,7 @@ class Decompiler {
 		const ast = Structurer.buildAst(this.flow(), this.graph.entry);
 		const emitted = new Set();
 		collect(ast, this.labels, emitted);
-		this.collectLabels();
-		// blocks the structurer cannot reach yet (i.e. switch cases)
-		const referenced = new Set();
-		this.blocks.forEach(b => {
-			[b.jump, b.fail].forEach(x => x !== undefined && referenced.add(x));
-			b.cases.forEach(c => referenced.add(c.jump));
-		});
-		const unreached = Array.from(this.blocks.keys()).filter(a => !emitted.has(a) && referenced.has(a));
-		unreached.forEach(a => {
-			const block = this.blocks.get(a);
-			this.labels.add(a);
-			[block.jump, block.fail].forEach(x => x !== undefined && this.labels.add(x));
-		});
+		const unreached = this.unreached(emitted);
 		const hooks = {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
@@ -631,6 +667,11 @@ class Decompiler {
 			hasLabel: node => this.labels.has(node) && !this.printed.has(node),
 		};
 		const body = Structurer.printAst(ast, hooks, INDENT);
+		const last = ast[ast.length - 1];
+		if (unreached.length && last && !last.terminates && !['goto', 'return'].includes(last.type)) {
+			// do not fall into the blocks below.
+			body.push(cat(INDENT, kw('return'), ';'));
+		}
 		unreached.forEach(a => {
 			const block = this.blocks.get(a);
 			body.push(...this.blockLines(a, INDENT));
@@ -681,35 +722,70 @@ function collectExpr(e, emitted) {
 	}
 }
 
-export default function main() {
+// options of the pdd subcommands which are supported by this decompiler.
+const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all' };
+
+// parses the arguments; returns { assembly, all } or null when there is an unsupported one.
+function parse(args) {
+	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false };
+	const used = args.filter(x => x !== '');
+	const unknown = used.filter(x => !OPTIONS[x]);
+	if (unknown.length) {
+		console.log('jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
+		return null;
+	}
+	used.forEach(x => {
+		options[OPTIONS[x]] = true;
+	});
+	return options;
+}
+
+// decompiles the function at the current offset.
+function decompileFunction(options) {
 	try {
 		const context = rizin.il_context();
 		if (!context) {
 			console.log('jsdec.il: this architecture does not support RzIL.');
 			return;
 		}
-		if (!context.lr && context.regs.some(r => r.name === 'lr')) {
-			// not all the register profiles define the role (i.e. ppc)
-			context.lr = 'lr';
-		}
 		const graph = rizin.il_graph();
 		if (!graph.blocks.length) {
 			console.log('jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
-		const constants = new Map();
-		Fold.setMemory((address, bits) => {
-			const key = address.toString() + ':' + bits;
-			if (!constants.has(key)) {
-				constants.set(key, rizin.il_read_constant(address, bits / 8));
-			}
-			return constants.get(key);
-		});
-		const decompiler = new Decompiler(context, graph);
+		const decompiler = new Decompiler(context, graph, options);
 		const lines = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
 		const theme = new Theme(rizin.config_int('scr.color') > 0 ? key => rizin.il_color(key) : null);
 		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
 		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));
 	}
+}
+
+/**
+ * @param {string[]} args - options of the command (process.args)
+ */
+export default function main(args) {
+	const options = parse(args);
+	if (!options) {
+		return;
+	}
+	const constants = new Map();
+	Fold.setMemory((address, bits) => {
+		const key = address.toString() + ':' + bits;
+		if (!constants.has(key)) {
+			constants.set(key, rizin.il_read_constant(address, bits / 8));
+		}
+		return constants.get(key);
+	});
+	if (!options.all) {
+		decompileFunction(options);
+		return;
+	}
+	const current = rizin.offset();
+	rizin.functions().filter(x => !x.name.startsWith('sym.imp.') && !x.name.startsWith('loc.imp.')).forEach(x => {
+		rizin.seek(x.offset);
+		decompileFunction(options);
+	});
+	rizin.seek(current);
 }

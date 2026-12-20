@@ -18,16 +18,15 @@
 import X86 from './arch.x86.js';
 import ARM from './arch.arm.js';
 import ARM64 from './arch.arm64.js';
-import PPC from './arch.ppc.js';
 import RISCV from './arch.riscv.js';
+import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
 
 const node = op => (x, y) => (y === undefined ? { op, x } : { op, x, y });
 const bitv = (value, bits) => ({ op: 'bitv', bits, value });
 
-const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v));
-const equal = (a, b) => a === b || json(a) === json(b);
+const equal = Fold.equal;
 
 /**
  * Matches a template against a tree: '$name' strings in the template are
@@ -111,8 +110,6 @@ function rulesOf(arch, bits) {
 			return X86(HELPERS);
 		case 'arm':
 			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
-		case 'ppc':
-			return PPC(HELPERS);
 		case 'riscv':
 			return RISCV(HELPERS);
 		default:
@@ -167,9 +164,12 @@ export default class ArchRules {
 		if (!il) {
 			return il;
 		}
-		const { variable, set } = this.rules;
+		const { variable, set, effect } = this.rules;
 		if (variable) {
 			il = rewrite(il, n => variable(n, this.bits));
+		}
+		if (effect) {
+			il = effect(il);
 		}
 		if (!set) {
 			return il;

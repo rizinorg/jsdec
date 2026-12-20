@@ -665,8 +665,13 @@ static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 		if (!section || section->is_segment) {
 			return false;
 		}
-		ut64 end = section->vaddr + section->vsize;
-		return addr + size <= end && (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
+		if (addr < section->vaddr || section->vsize < size || addr - section->vaddr > section->vsize - size) {
+			return false;
+		}
+		return (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
+	}
+	if (addr > UT64_MAX - (size - 1)) {
+		return false;
 	}
 	RzIOMap *first = rz_io_map_get(core->io, addr);
 	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);

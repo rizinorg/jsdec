@@ -468,6 +468,8 @@ export default class SSA {
 		};
 		this.succs = new Map();
 		this.preds = new Map();
+		// results of between()
+		this.regions = new Map();
 		this.blocks.forEach((b, a) => {
 			this.succs.set(a, succs(b));
 			this.preds.set(a, []);
@@ -716,12 +718,16 @@ export default class SSA {
 	inline() {
 		const uses = this.uses();
 		let changed = false;
+		// index of each statement in its block; a removed statement becomes null
+		// until the end, so the indexes do not change.
+		const positions = new Map();
+		this.rpo.forEach(a => this.blocks.get(a).stmts.forEach((s, i) => positions.set(s, i)));
 		for (const a of this.rpo) {
 			const block = this.blocks.get(a);
 			const stmts = block.stmts;
 			for (let i = 0; i < stmts.length; i++) {
 				const s = stmts[i];
-				if (s.kind !== 'assign') {
+				if (!s || s.kind !== 'assign') {
 					continue;
 				}
 				const ver = s.vers[s.name];
@@ -731,8 +737,7 @@ export default class SSA {
 				if (this.propagateConstant(s, ver, list)) {
 					changed = true;
 					if (!(uses.get(key(s.name, ver)) || []).some(u => !u.done)) {
-						stmts.splice(i, 1);
-						i--;
+						stmts[i] = null;
 					}
 					continue;
 				}
@@ -743,7 +748,7 @@ export default class SSA {
 				}
 				const position = u => {
 					const target = this.blocks.get(u.block);
-					return u.stmt === target.term ? target.stmts.length : target.stmts.indexOf(u.stmt);
+					return u.stmt === target.term ? target.stmts.length : (positions.has(u.stmt) ? positions.get(u.stmt) : -1);
 				};
 				const inlinable = list.filter(u => {
 					if (!canReceive(u.stmt, s.name, ver)) {
@@ -775,11 +780,16 @@ export default class SSA {
 					changed = true;
 				});
 				if (all) {
-					stmts.splice(i, 1);
-					i--;
+					stmts[i] = null;
 					changed = true;
 				}
 			}
+		}
+		if (changed) {
+			this.rpo.forEach(a => {
+				const block = this.blocks.get(a);
+				block.stmts = block.stmts.filter(s => s !== null);
+			});
 		}
 		return changed;
 	}
@@ -813,6 +823,17 @@ export default class SSA {
 	 * `from` (a loop) or when the region is too big.
 	 */
 	between(from, to) {
+		if (!this.regions.has(from)) {
+			this.regions.set(from, new Map());
+		}
+		const cache = this.regions.get(from);
+		if (!cache.has(to)) {
+			cache.set(to, this.findRegion(from, to));
+		}
+		return cache.get(to);
+	}
+
+	findRegion(from, to) {
 		const LIMIT = 256;
 		const walk = (start, next, stop) => {
 			const seen = new Set();
@@ -864,7 +885,7 @@ export default class SSA {
 		}
 		const read = reads(e);
 		const memory = loads(e);
-		const clobbers = s => defsOf(s).some(name => read.has(name)) || (memory.length > 0 && this.clobbersMemory(s, memory));
+		const clobbers = s => s !== null && (defsOf(s).some(name => read.has(name)) || (memory.length > 0 && this.clobbersMemory(s, memory)));
 		const source = this.blocks.get(from).stmts;
 		const target = this.blocks.get(to);
 		if (source.slice(i + 1).some(clobbers) || target.stmts.slice(0, j).some(clobbers)) {
@@ -888,6 +909,9 @@ export default class SSA {
 		const memory = loads(e);
 		for (let k = i + 1; k < j; k++) {
 			const s = stmts[k];
+			if (s === null) {
+				continue;
+			}
 			if (defsOf(s).some(name => read.has(name))) {
 				return false;
 			}

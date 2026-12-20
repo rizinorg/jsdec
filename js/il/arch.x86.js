@@ -59,7 +59,30 @@ export default function x86(h) {
 		return null;
 	}
 
+	const isNop = e => e.op === 'nop' || e.op === 'empty';
+	const DIVISOR_IS_ZERO = { op: 'is_zero', x: { op: 'var', name: '_src' } };
+	const QUOTIENT_FITS = { op: 'eq', y: { op: 'var', name: '_quotient' } };
+
+	// div/idiv: the CPU raises #DE when the divisor is zero or when the quotient does not
+	// fit, so the instructions after it are executed only when the registers are set.
+	function division(e) {
+		if (e.op === 'seq') {
+			const list = [];
+			e.list.forEach(x => {
+				const n = division(x);
+				list.push(...(n.op === 'seq' ? n.list : [n]));
+			});
+			return { op: 'seq', list };
+		} else if (e.op === 'branch' && isNop(e.t) && h.match(DIVISOR_IS_ZERO, e.cond)) {
+			return division(e.f);
+		} else if (e.op === 'branch' && isNop(e.f) && h.match(QUOTIENT_FITS, e.cond)) {
+			return division(e.t);
+		}
+		return e;
+	}
+
 	return {
+		effect: division,
 		// flat memory model: the segment bases are zero (fs and gs are used for TLS, so they are kept);
 		// the real mode (16 bits) uses the segments.
 		variable: (n, bits) => (bits >= 32 && SEGMENTS.includes(n.name) ? h.bitv(0n, 16) : null),

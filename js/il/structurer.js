@@ -8,7 +8,8 @@
  *         and fail are BigInt values (the block key), plus the entry address.
  *           - jump + fail  => conditional block (jump = condition true, fail = false)
  *           - only one of them => unconditional goto
- *           - neither => leaf / exit
+ *           - neither => leaf / exit (terminates: true when its statements already
+ *             leave the function, so no return is added after them)
  *         every jump/fail must be the address of one of the blocks.
  * Output: AST (statements + boolean expressions).
  *
@@ -269,7 +270,7 @@ function buildAst(flowGraph, entry) {
     const { loops, innermost, ipdom, rpo } = analyse(cfg);
     const emitted = new Set();
 
-    const block = n => ({ type: 'block', name: n, address: info.get(n).address });
+    const block = n => ({ type: 'block', name: n, address: info.get(n).address, terminates: info.get(n).terminates });
 
     /*
      * Condition cluster: a single-entry group of conditional blocks that are
@@ -423,7 +424,8 @@ function buildAst(flowGraph, entry) {
 
     /* ---- conditionals ---- */
 
-    const endsWithJump = list => list.length && ['break', 'continue', 'goto', 'return'].includes(list[list.length - 1].type);
+    const isJump = s => ['break', 'continue', 'goto', 'return'].includes(s.type) || (s.type === 'block' && s.terminates);
+    const endsWithJump = list => list.length && isJump(list[list.length - 1]);
 
     function structureIf(n, next, loopStack) {
         const cur = loopStack[loopStack.length - 1];
@@ -680,7 +682,7 @@ function simulateAst(ast, salt, limit) {
         for (const s of list) {
             if (steps++ > 20000) {throw LIMIT;}
             switch (s.type) {
-                case 'block': trace.push(s.name); tick++; if (trace.length >= limit) {throw LIMIT;} break;
+                case 'block': trace.push(s.name); tick++; if (trace.length >= limit) {throw LIMIT;} if (s.terminates) {return 'return';} break;
                 case 'break': return 'break';
                 case 'continue': return 'continue';
                 case 'return': return 'return';
