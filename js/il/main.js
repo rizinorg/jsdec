@@ -10,6 +10,7 @@
  *   and inlines the expressions
  * - the structurer converts the control flow graph into an AST
  * - the printer converts the statements into C-like code
+ * - assembly.js adds the instructions next to the code (pdda)
  */
 
 import Structurer from './structurer.js';
@@ -20,6 +21,7 @@ import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateLoops from './loops.js';
 import Widths from './widths.js';
+import Assembly from './assembly.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
@@ -337,7 +339,7 @@ class Block {
 		}
 		const name = 'cond_' + this.address.toString(16);
 		const first = this.ops.indexOf(this.slots[0]);
-		const save = { offset: this.slots[0].offset, disasm: '(condition saved before the delay slot)', il: { op: 'set', name, local: true, x: this.cond } };
+		const save = { synthetic: true, offset: this.slots[0].offset, disasm: '(condition saved before the delay slot)', il: { op: 'set', name, local: true, x: this.cond } };
 		this.ops.splice(first, 0, save);
 		this.cond = { op: 'var', name, kind: 'local' };
 	}
@@ -364,7 +366,7 @@ class Decompiler {
 		this.condNodes = new Map();
 		this.labels = new Set();
 		this.printed = new Set();
-		this.asm = options.assembly;
+		this.asm = options.assembly ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
 		const lowering = new Lowering(this.printer, context);
 		this.blocks.forEach(b => lowering.block(b));
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
@@ -496,10 +498,11 @@ class Decompiler {
 
 	cond(node) {
 		const block = this.blocks.get(this.blockOf(node));
+		const marks = this.asm && block.term ? this.asm.mark(block.term.op) : null;
 		if (!block.term || !block.term.x) {
-			return cat(comment('/* unknown condition */'), ' ', kw('true'));
+			return cat(marks, comment('/* unknown condition */'), ' ', kw('true'));
 		}
-		return this.printer.expr(block.term.x);
+		return cat(marks, this.printer.expr(block.term.x));
 	}
 
 	// call argument: constants pointing to strings are printed as strings.
@@ -522,10 +525,11 @@ class Decompiler {
 	// negated condition of a conditional block.
 	notCond(node) {
 		const block = this.blocks.get(this.blockOf(node));
+		const marks = this.asm && block.term ? this.asm.mark(block.term.op) : null;
 		if (!block.term || !block.term.x) {
-			return cat(comment('/* unknown condition */'), ' ', kw('false'));
+			return cat(marks, comment('/* unknown condition */'), ' ', kw('false'));
 		}
-		return this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x }));
+		return cat(marks, this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x })));
 	}
 
 	callName(target) {
@@ -621,18 +625,13 @@ class Decompiler {
 		}
 	}
 
-	// statements of a block; the disassembly is added when it is enabled (jsdec.asm or --assembly).
+	// statements of a block, with the marks of the instructions when the assembly is enabled.
 	lines(block, ind) {
-		const lines = [];
-		let op = null;
-		block.stmts.forEach(s => {
-			if (this.asm && s.op !== op) {
-				op = s.op;
-				lines.push(cat(ind, comment('// ' + hex(op.offset) + ': ' + op.disasm)));
-			}
-			lines.push(...this.stmt(s, ind));
-		});
-		return lines.concat(this.terminator(block.term, ind));
+		const groups = block.stmts.map(s => ({ op: s.op, lines: this.stmt(s, ind) }));
+		if (block.term) {
+			groups.push({ op: block.term.op, lines: this.terminator(block.term, ind) });
+		}
+		return groups.flatMap(g => (this.asm ? this.asm.lines(g.op, g.lines) : g.lines));
 	}
 
 	blockLines(address, ind) {
@@ -720,9 +719,9 @@ function collect(stmts, labels) {
 // options of the pdd subcommands which are supported by this decompiler.
 const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all' };
 
-// parses the arguments; returns { assembly, all } or null when there is an unsupported one.
+// parses the arguments; returns { assembly, all, color } or null when there is an unsupported one.
 function parse(args) {
-	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false };
+	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0 };
 	const used = args.filter(x => x !== '');
 	const unknown = used.filter(x => !OPTIONS[x]);
 	if (unknown.length) {
@@ -749,8 +748,9 @@ function decompileFunction(options) {
 			return;
 		}
 		const decompiler = new Decompiler(context, graph, options);
-		const lines = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
-		const theme = new Theme(rizin.config_int('scr.color') > 0 ? key => rizin.il_color(key) : null);
+		const code = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
+		const lines = decompiler.asm ? decompiler.asm.layout(code) : code;
+		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
 		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
 		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));

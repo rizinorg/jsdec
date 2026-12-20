@@ -392,7 +392,21 @@ static JSValue js_il_effect(JSContext *ctx, RzILOpEffect *op) {
 
 #define JSDEC_IL_MAX_OP_SIZE 32
 
-// { offset, size, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
+// sets the disassembly of the instruction; not all the analysis plugins provide it (i.e. sh).
+static void js_il_set_disasm(JSContext *ctx, RzCore *core, JSValue op, const RzAnalysisOp *aop, const ut8 *buffer, size_t length) {
+	if (aop->mnemonic) {
+		js_set_string(ctx, op, "disasm", aop->mnemonic);
+		return;
+	}
+	RzAsmOp asm_op;
+	rz_asm_op_init(&asm_op);
+	rz_asm_set_pc(core->rasm, aop->addr);
+	const char *text = rz_asm_disassemble(core->rasm, &asm_op, buffer, length) > 0 ? rz_asm_op_get_asm(&asm_op) : NULL;
+	js_set_string(ctx, op, "disasm", text);
+	rz_asm_op_fini(&asm_op);
+}
+
+// { offset, size, type, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
 static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue ops, st64 *index) {
 	ut8 buffer[JSDEC_IL_MAX_OP_SIZE];
 	ut64 length = RZ_MIN(end - addr, (ut64)sizeof(buffer));
@@ -410,7 +424,8 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 	JSValue op = JS_NewObject(ctx);
 	js_set_ut64(ctx, op, "offset", addr);
 	JS_SetPropertyStr(ctx, op, "size", JS_NewInt32(ctx, size));
-	js_set_string(ctx, op, "disasm", aop.mnemonic);
+	js_il_set_u32(ctx, op, "type", aop.type);
+	js_il_set_disasm(ctx, core, op, &aop, buffer, (size_t)length);
 	JS_SetPropertyStr(ctx, op, "il", aop.il_op ? js_il_effect(ctx, aop.il_op) : JS_NULL);
 	if (rz_analysis_op_is_call(&aop)) {
 		JS_SetPropertyStr(ctx, op, "call", JS_TRUE);
@@ -471,7 +486,7 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
 
 /**
  * Returns the function at the current offset as
- * { name, entry, blocks: [{ address, jump, fail, cases, ops: [{ offset, size, disasm, il }] }] }
+ * { name, entry, blocks: [{ address, jump, fail, cases, ops: [{ offset, size, type, disasm, il }] }] }
  * with the blocks sorted by address.
  */
 RIZIN_NATIVE(il_graph) {
@@ -719,4 +734,31 @@ RIZIN_NATIVE(il_color) {
 		return JS_NewString(ctx, "");
 	}
 	return JS_NewString(ctx, escape);
+}
+
+/**
+ * Returns the disassembly of an instruction with the colors used by rizin (i.e.
+ * by pd), which depend on the type of the instruction (RzAnalysisOpType).
+ */
+RIZIN_NATIVE(il_color_asm) {
+	RIZIN_CHECK_ARGC(2);
+	ut32 type = 0;
+	if (JS_ToUint32(ctx, &type, argv[1])) {
+		return JS_EXCEPTION;
+	}
+	const char *disasm = JS_ToCString(ctx, argv[0]);
+	if (!disasm) {
+		return JS_EXCEPTION;
+	}
+	RzStrBuf text;
+	rz_strbuf_init(&text);
+	rz_strbuf_set(&text, disasm);
+	RzAsmParseParam *param = rz_asm_get_parse_param(rz_analysis_get_reg(core->analysis), type);
+	RzStrBuf *colored = rz_asm_colorize_asm_str(&text, core->print, param, NULL);
+	JSValue result = JS_NewString(ctx, colored ? rz_strbuf_get(colored) : disasm);
+	rz_strbuf_free(colored);
+	rz_asm_parse_param_free(param);
+	rz_strbuf_fini(&text);
+	JS_FreeCString(ctx, disasm);
+	return result;
 }

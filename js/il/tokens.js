@@ -20,6 +20,9 @@ const K = {
 	call: 'call',
 	function: 'function',
 	label: 'label',
+	offset: 'offset',
+	// address of an instruction, which is not part of the text (see assembly.js)
+	mark: 'mark',
 };
 
 /**
@@ -64,6 +67,7 @@ function join(list, separator) {
 // the text of a token list, without colors
 function plain(tokens) {
 	return cat(tokens)
+		.filter(t => t[0] !== K.mark)
 		.map(t => t[1])
 		.join('');
 }
@@ -80,6 +84,7 @@ const PALETTE = {
 	call: 'call',
 	function: 'fname',
 	label: 'label',
+	offset: 'offset',
 };
 
 const RESET = '\x1b[0m';
@@ -107,6 +112,9 @@ class Theme {
 		let out = '';
 		let open = null;
 		for (const [kind, text] of cat(tokens)) {
+			if (kind === K.mark) {
+				continue;
+			}
 			const escape = this.escapes.get(kind) || null;
 			if (escape !== open) {
 				out += (open ? RESET : '') + (escape || '');
