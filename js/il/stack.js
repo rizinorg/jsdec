@@ -43,7 +43,10 @@ function hexName(offset) {
 	return (offset < 0n ? 'var_' : 'arg_') + abs.toString(16);
 }
 
-const same = (a, b) => a === b || (!!a && !!b && a.off === b.off && a.anchor === b.anchor);
+const same = (a, b) => a === b || (!!a && !!b && a.off === b.off && a.anchor === b.anchor && a.low === b.low);
+// narrowest truncation of a stack address which still addresses the stack (the 16 bits
+// addresses of the H8/300H in normal mode, whose registers have 32 bits)
+const MIN_ADDRESS_BITS = 16;
 const min = list => list.reduce((a, b) => (a < b ? a : b));
 const json = e => JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 
@@ -82,6 +85,15 @@ export default class StackVariables {
 
 	// offset of the expression from the entry stack pointer: { off, anchor }, null or undefined.
 	offset(e) {
+		const at = this.partial(e);
+		return at && at.low ? BOTTOM : at;
+	}
+
+	/*
+	 * As offset(), but the result can have only its lower bits valid: { off, anchor, low }
+	 * (i.e. er6 of the H8/300H, whose lower half is a copy of the one of the stack pointer).
+	 */
+	partial(e) {
 		if (!e) {
 			return BOTTOM;
 		}
@@ -97,13 +109,23 @@ export default class StackVariables {
 			// extension to the width of the addresses (i.e. the 16 bits pointers of the AVR)
 			return this.offset(e.x);
 		}
+		if (e.op === 'cast' && e.bits >= MIN_ADDRESS_BITS && (!e.fill || e.fill.op === 'b0')) {
+			// the lower bits of a stack address, which address the stack when the lifter
+			// extends them to an address (i.e. the normal mode of the H8/300H)
+			const base = this.partial(e.x);
+			if (!base) {
+				return base;
+			}
+			return base.low && base.low < e.bits ? BOTTOM : { off: base.off, anchor: base.anchor };
+		}
 		if ((e.op === 'add' || e.op === 'sub') && e.y && e.y.op === 'bitv') {
-			const base = this.offset(e.x);
+			const base = this.partial(e.x);
 			if (!base) {
 				return base;
 			}
 			const value = BigInt.asIntN(e.y.bits, e.y.value);
-			return { off: e.op === 'add' ? base.off + value : base.off - value, anchor: base.anchor };
+			const at = { off: e.op === 'add' ? base.off + value : base.off - value, anchor: base.anchor };
+			return base.low ? Object.assign(at, { low: base.low }) : at;
 		}
 		if (e.op === 'append') {
 			// the halves of a pointer written one at a time (i.e. Y of the AVR is r29:r28)
@@ -112,7 +134,12 @@ export default class StackVariables {
 				return s && s.kind === 'assign' && s.name === x.name ? s.x : x;
 			};
 			const whole = Fold.pure({ op: 'append', x: value(e.x), y: value(e.y) });
-			return whole.op === 'append' ? BOTTOM : this.offset(whole);
+			if (whole.op !== 'append') {
+				return this.offset(whole);
+			}
+			// only the lower half is a stack address (i.e. mov.w r7,r6 of the H8/300H)
+			const low = e.y.bits >= MIN_ADDRESS_BITS ? this.offset(e.y) : BOTTOM;
+			return low ? { off: low.off, anchor: low.anchor, low: e.y.bits } : low;
 		}
 		const low = e.op === 'logand' ? this.alignment(e.y) : null;
 		if (low !== null) {
@@ -138,10 +165,10 @@ export default class StackVariables {
 				let value;
 				const name = k.slice(0, k.lastIndexOf('#'));
 				if (s.kind === 'assign' && s.name === name) {
-					value = this.offset(s.x);
+					value = this.partial(s.x);
 				} else if (s.kind === 'phi') {
 					const known = Array.from(s.args.values())
-						.map(a => this.offset(a))
+						.map(a => this.partial(a))
 						.filter(a => a !== undefined);
 					if (known.length < 1) {
 						value = undefined;

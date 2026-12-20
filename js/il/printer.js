@@ -422,7 +422,7 @@ export default class ILPrinter {
 					// stack variable whose address escapes
 					return primary(tok(K.variable, e.key.name));
 				}
-				return { s: cat('*(', this.type(uint(bits)), ' *)', this.wrap(e.key, P.unary, false)), p: P.unary };
+				return { s: cat('*(', this.type(uint(bits)), ' *)', this.address(e.key)), p: P.unary };
 			}
 			case 'addrof':
 				return { s: cat('&', tok(K.variable, e.name)), p: P.unary };
@@ -450,8 +450,18 @@ export default class ILPrinter {
 		}
 		const bits = high + low;
 		const zext = x => ({ op: 'cast', bits, fill: { op: 'b0' }, x });
+		const mask = (from, to) => ({ op: 'bitv', bits, value: (1n << BigInt(to)) - (1n << BigInt(from)) });
+		// the upper half of a value of the same width, which is kept (i.e. r3l = x writes r3)
+		const zero = { op: 'b0' };
+		const isCut = x => x.op === 'cast' && (!x.fill || x.fill.op === 'b0') && this.width(x.x) === bits;
+		const highOf = x => (isCut(x) && x.x.op === 'shiftr' && (!x.x.fill || x.x.fill.op === 'b0') && x.x.y.op === 'bitv' && x.x.y.value === BigInt(low) && this.width(x.x.x) === bits ? x.x.x : null);
+		const kept = highOf(e.x);
 		const isConstant = e.x.op === 'bitv' && bits <= 64;
-		const shifted = isConstant ? { op: 'bitv', bits, value: e.x.value << BigInt(low) } : { op: 'shiftl', fill: { op: 'b0' }, x: zext(e.x), y: { op: 'bitv', bits: 32, value: BigInt(low) } };
+		const shifted = kept
+			? { op: 'logand', x: kept, y: mask(low, bits) }
+			: isConstant
+				? { op: 'bitv', bits, value: e.x.value << BigInt(low) }
+				: { op: 'shiftl', fill: zero, x: zext(e.x), y: { op: 'bitv', bits: 32, value: BigInt(low) } };
 		if (e.y.op === 'bitv' && e.y.value === 0n) {
 			return this.node(shifted);
 		}
@@ -738,6 +748,12 @@ export default class ILPrinter {
 	}
 
 	address(key) {
+		// a pointer is the zero extension of a narrower unsigned value (i.e. the 16 bits
+		// addresses of the H8/300H in normal mode, in an address space of 24 bits)
+		const narrow = key && key.op === 'cast' && (!key.fill || key.fill.op === 'b0') && this.width(key.x) < key.bits;
+		if (narrow && this.width(key.x) && this.ctype(key.x).value !== NEGATIVE) {
+			return this.clean(key.x, P.unary);
+		}
 		return this.wrap(key, P.unary, false);
 	}
 
