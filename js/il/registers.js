@@ -14,6 +14,8 @@
  * The stack is supposed to be used only through the stack pointer.
  */
 
+import { directJump } from './lower.js';
+
 // limits, after which nothing is known about the functions
 const MAX_FUNCTIONS = 400;
 // the first callers are enough to know the results
@@ -96,7 +98,7 @@ export default class RegisterUse {
 			if (graph) {
 				const rules = this.createRules();
 				rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
-				blocks = new Map(graph.blocks.map(b => [b.address, Object.assign({}, b, { ops: b.ops.map(op => Object.assign({}, op, { il: rules.apply(op.il) })) })]));
+				blocks = new Map(graph.blocks.map(b => [b.address, Object.assign({}, b, { ops: b.ops.map(op => Object.assign({}, op, { il: op.il ? directJump(op, rules.apply(op.il), rules) : null })) })]));
 			}
 			this.graphs.set(address, blocks);
 		}

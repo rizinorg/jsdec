@@ -154,6 +154,9 @@ export default function statusBits(h, status, flags, width = 32) {
 				if (x && y && x.bit !== undefined && x.bit === y.bit) {
 					// not changed by both
 					return x;
+				} else if (x && y && x.cond !== undefined && y.cond !== undefined && h.equal(x.cond, y.cond)) {
+					// set to the same condition by both
+					return x;
 				} else if (!x || !y || x.value === undefined || y.value === undefined) {
 					return null;
 				} else if (x.value === y.value) {

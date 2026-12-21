@@ -68,6 +68,26 @@ export function flatten(il) {
 	return il.op === 'seq' ? il.list.slice() : [il];
 }
 
+// RZ_ANALYSIS_OP_TYPE_JMP and RZ_ANALYSIS_OP_TYPE_CALL: a target known by the analysis
+const OP_TYPE_JMP = 1;
+const OP_TYPE_CALL = 3;
+
+/**
+ * The jump (or call) whose target the RzIL computes from a register which only selects
+ * the page (i.e. pic goto and call read pclath) goes to the target found by the analysis,
+ * when the rules of the architecture say so (see analysisJumps in arch.js): elsewhere the
+ * analysis can give a target also to the indirect ones.
+ */
+export function directJump(op, il, rules) {
+	const list = flatten(il);
+	const jmp = list[list.length - 1];
+	if (!rules.analysisJumps || (op.type !== OP_TYPE_JMP && op.type !== OP_TYPE_CALL) || op.jump === undefined || !jmp || jmp.op !== 'jmp' || jmp.dst.op === 'bitv') {
+		return il;
+	}
+	const dst = { op: 'bitv', value: op.jump };
+	return list.length === 1 ? Object.assign({}, jmp, { dst }) : { op: 'seq', list: list.slice(0, -1).concat([Object.assign({}, jmp, { dst })]) };
+}
+
 export function isVar(e) {
 	return e && e.op === 'var' && e.kind !== 'let';
 }

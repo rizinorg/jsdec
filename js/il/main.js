@@ -16,7 +16,7 @@
 import Structurer from './structurer.js';
 import ILPrinter, { INDENT, hex, uint } from './printer.js';
 import Fold from './fold.js';
-import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars } from './lower.js';
+import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars, directJump } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateConstants from './loops.js';
@@ -102,7 +102,7 @@ const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, 
 class Block {
 	constructor(block, addresses, rules, widths) {
 		this.address = block.address;
-		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? resolveJump(Fold.effect(widths.apply(evaluateConstants(rules.apply(op.il))))) : null }));
+		this.ops = block.ops.map(op => Object.assign({}, op, { il: op.il ? directJump(op, resolveJump(Fold.effect(widths.apply(evaluateConstants(rules.apply(op.il))))), rules) : null }));
 		this.cases = block.cases || [];
 		this.jump = addresses.has(block.jump) ? block.jump : undefined;
 		this.fail = addresses.has(block.fail) ? block.fail : undefined;

@@ -37,6 +37,9 @@
  *   isCallData(il) => true when the instruction after a call is data for the called function
  *   harvard => true when the data memory is not the memory of the code (i.e. the one of the
  *              binary): the loads of constant addresses are never read from the binary
+ *   analysisJumps => true when the direct jumps and calls go to the target found by the
+ *                    analysis, because the RzIL computes it from a register which only
+ *                    selects the page (i.e. pic goto and call read pclath)
  *   usesRegisters => true when there is no calling convention: the arguments and the results are
  *                    the registers which the functions really use (see registers.js)
  *   stackBias => offset of the top of the stack from the stack pointer
@@ -64,6 +67,7 @@ import XTENSA from './arch.xtensa.js';
 import GB from './arch.gb.js';
 import AVR from './arch.avr.js';
 import H8300 from './arch.h8300.js';
+import PIC from './arch.pic.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -182,6 +186,8 @@ function rulesOf(arch, bits) {
 			return AVR(HELPERS);
 		case 'h8300':
 			return H8300(HELPERS);
+		case 'pic':
+			return PIC(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -300,7 +306,8 @@ export default class ArchRules {
 
 	// the registers of the context with the ones added by the rules.
 	registers(regs) {
-		return regs.concat(this.rules.registers || []);
+		const known = new Set(regs.map(r => r.name));
+		return regs.concat((this.rules.registers || []).filter(r => !known.has(r.name)));
 	}
 
 	get entry() {
@@ -309,6 +316,10 @@ export default class ArchRules {
 
 	get harvard() {
 		return !!this.rules.harvard;
+	}
+
+	get analysisJumps() {
+		return !!this.rules.analysisJumps;
 	}
 
 	get usesRegisters() {
