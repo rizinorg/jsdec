@@ -64,7 +64,8 @@ static jsdec_t *jsdec_create(ExecContext *ec) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	jsdec_rizin_register(ctx, global);
+	// the experimental RzIL decompiler (jsdec.il) is not supported by cutter.
+	jsdec_rizin_register(ctx, global, false);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);
@@ -195,17 +196,7 @@ static RzAnnotatedCode *parse_json(RzStrBuf *sb) {
 }
 
 RZ_API void jsdec_init_config(RzCore *core) {
-	RzConfig *cfg = core->config;
-
-	rz_config_lock(cfg, false);
-	SETPREF("jsdec.asm", "false", "if true, shows pseudo next to the assembly.");
-	SETPREF("jsdec.blocks", "false", "if true, shows only scopes blocks.");
-	SETPREF("jsdec.casts", "false", "if false, hides all casts in the pseudo code.");
-	SETPREF("jsdec.debug", "false", "do not catch exceptions in jsdec.");
-	SETPREF("jsdec.highlight", "default", "highlights the current address.");
-	SETPREF("jsdec.paddr", "false", "if true, all xrefs uses physical addresses compare.");
-	SETPREF("jsdec.xrefs", "false", "if true, shows all xrefs in the pseudo code.");
-	rz_config_lock(cfg, true);
+	jsdec_config_register(core->config);
 }
 
 RZ_API RzAnnotatedCode *jsdec_as_annotation(RzCore *core, ut64 addr) {

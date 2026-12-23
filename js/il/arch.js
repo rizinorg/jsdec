@@ -1,0 +1,399 @@
+// SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
+// SPDX-License-Identifier: BSD-3-Clause
+
+/*
+ * Architecture specific rules, applied to the RzIL of each instruction before
+ * any other transformation (folding, lowering, SSA). The rules of each
+ * architecture are in arch.<arch>.js; this file only has the generic parts.
+ *
+ * An architecture module exports a factory, which receives the helpers below
+ * and returns:
+ *   variable(node, bits) => a replacement expression for a variable read, or null
+ *   set(e, follow, bits) => a replacement value for a `set` of the instruction, or null;
+ *                           follow(e) returns the value of the variables set before it
+ *                           within the instruction (i.e. the locals)
+ *   scan(list) => receives the RzIL of all the instructions of the function, before
+ *                 the other rules are applied
+ *   effect(il) => the replacement of the whole effect of the instruction; a `set` with copy: true
+ *                 gives another name to a register, which is an argument only if it was one before
+ *   packets => true when the first instruction of a packet has the RzIL of all of them
+ *   args(names) => the registers which a caller sets for the arguments of a call
+ *   parameters(args) => the arguments of the function (see signature.js), with the registers
+ *                       where its caller puts them
+ *   call(info, isSet, il) => { args, hidden, variadic, result, clobbers? } of a call to the function described
+ *                  by info (rizin.il_callee or null), only when the calling convention of rizin is
+ *                  not enough: args are { regs: [low, high?] } or { stack: offset from sp }, hidden
+ *                  the other registers set for the call, variadic the offset of the variable
+ *                  arguments on the stack (or null) and result the registers which can have the
+ *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
+ *                  the call and clobbers, when present, replaces all the registers changed by it
+ *   pair(name) => [low, high] when the register is a pair of them, or null
+ *   clobbers => the registers changed by a call which are not in the calling convention
+ *   returned(reg, isPointer) => the register of the returned value
+ *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
+ *                       the caller of this one
+ *   inlineCall(target, address) => the effect of the called function, which replaces the call at
+ *                                  the address, or null
+ *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   harvard => true when the data memory is not the memory of the code (i.e. the one of the
+ *              binary): the loads of constant addresses are never read from the binary
+ *   analysisJumps => true when the direct jumps and calls go to the target found by the
+ *                    analysis, because the RzIL computes it from a register which only
+ *                    selects the page (i.e. pic goto and call read pclath)
+ *   usesRegisters => true when there is no calling convention: the arguments and the results are
+ *                    the registers which the functions really use (see registers.js)
+ *   stackBias => offset of the top of the stack from the stack pointer
+ *   system(name) => true when a register controls the CPU (i.e. it disables the
+ *                   interrupts): its writes are never removed
+ *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
+ *                a status register, when the rules split it)
+ *   entry => { status, values: [{ name, x }] } the values of these registers at the start
+ *            of a function, used when it reads the whole register (status)
+ * Everything else is generic and must not be added here.
+ */
+
+import X86 from './arch.x86.js';
+import ARM from './arch.arm.js';
+import ARM64 from './arch.arm64.js';
+import RISCV from './arch.riscv.js';
+import PPC from './arch.ppc.js';
+import SUPERH from './arch.sh.js';
+import HEXAGON from './arch.hexagon.js';
+import SPARC from './arch.sparc.js';
+import V850 from './arch.v850.js';
+import TRICORE from './arch.tricore.js';
+import M68K from './arch.m68k.js';
+import XTENSA from './arch.xtensa.js';
+import GB from './arch.gb.js';
+import AVR from './arch.avr.js';
+import H8300 from './arch.h8300.js';
+import PIC from './arch.pic.js';
+import Fold from './fold.js';
+
+/* ---- expression helpers ---- */
+
+const node = op => (x, y) => (y === undefined ? { op, x } : { op, x, y });
+const bitv = (value, bits) => ({ op: 'bitv', bits, value });
+
+const equal = Fold.equal;
+
+/**
+ * Matches a template against a tree: '$name' strings in the template are
+ * placeholders (for nodes or fields), bound to the first value they meet and
+ * compared with the bound value after. Fields missing from the template are ignored.
+ * Returns the bindings ({ name: value }) or null.
+ */
+function match(template, tree, bindings = {}) {
+	const unify = (p, t) => {
+		if (typeof p === 'string' && p[0] === '$') {
+			const name = p.slice(1);
+			if (name in bindings) {
+				return equal(bindings[name], t);
+			}
+			bindings[name] = t;
+			return true;
+		}
+		if (!p || typeof p !== 'object') {
+			return p === t;
+		}
+		return !!t && typeof t === 'object' && Object.keys(p).every(k => unify(p[k], t[k]));
+	};
+	return unify(template, tree) ? bindings : null;
+}
+
+const isSimple = e => !!e && (e.op === 'var' || e.op === 'bitv');
+
+/**
+ * Set hook which replaces the flag formulas: a formula is
+ *   { flag, template, kind?, value(bindings, follow) => replacement or null }
+ * where kind ('add' or 'sub') requires the binding r to be x + y or x - y.
+ */
+function flags(formulas) {
+	return (e, follow) => {
+		for (const f of formulas) {
+			if (e.name !== f.flag) {
+				continue;
+			}
+			const o = match(f.template, e.x);
+			if (!o) {
+				continue;
+			}
+			if (f.kind) {
+				const r = follow(o.r);
+				if (!r || r.op !== f.kind || !equal(follow(r.x), follow(o.x)) || !equal(follow(r.y), follow(o.y))) {
+					continue;
+				}
+			}
+			const value = f.value(o, follow);
+			if (value) {
+				return value;
+			}
+		}
+		return null;
+	};
+}
+
+const HELPERS = {
+	bitv,
+	equal,
+	match,
+	isSimple,
+	flags,
+	writes: il => writes(il),
+	reads: il => reads(il),
+	contains,
+	flatten,
+	bind: Fold.bind,
+	msb: node('msb'),
+	inv: node('inv'),
+	and: node('and'),
+	or: node('or'),
+	xor: node('xor'),
+	add: node('add'),
+	eq: node('eq'),
+	ult: node('ult'),
+	slt: node('slt'),
+	isZero: node('is_zero'),
+};
+
+/* ---- rules of the architectures (asm.arch, asm.bits) ---- */
+
+function rulesOf(arch, bits) {
+	switch (arch) {
+		case 'x86':
+			return X86(HELPERS);
+		case 'arm':
+			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
+		case 'riscv':
+			return RISCV(HELPERS);
+		case 'ppc':
+			return PPC();
+		case 'sparc':
+			return SPARC(HELPERS, bits);
+		case 'v850':
+			return V850(HELPERS);
+		case 'tricore':
+			return TRICORE(HELPERS);
+		case 'm68k':
+			return M68K(HELPERS);
+		case 'xtensa':
+			return XTENSA(HELPERS);
+		case 'hexagon':
+			return HEXAGON();
+		case 'gb':
+			return GB(HELPERS);
+		case 'avr':
+			return AVR(HELPERS);
+		case 'h8300':
+			return H8300(HELPERS);
+		case 'pic':
+			return PIC(HELPERS, rizin.config_string('asm.cpu'));
+		case 'sh':
+			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
+		default:
+			return {};
+	}
+}
+
+// the effects of an instruction in their order, without the nested sequences.
+function flatten(il) {
+	return il.op === 'seq' ? il.list.flatMap(flatten) : [il];
+}
+
+// variables written by an effect (nested ones included).
+function writes(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'set') {
+		out.push(e.name);
+	}
+	Object.keys(e).forEach(k => k !== 'op' && writes(e[k], out));
+	return out;
+}
+
+// variables read by an expression or effect.
+function reads(e, out = []) {
+	if (!e || typeof e !== 'object') {
+		return out;
+	}
+	if (e.op === 'var') {
+		out.push(e.name);
+	}
+	Object.keys(e).forEach(k => k !== 'op' && reads(e[k], out));
+	return out;
+}
+
+// true when the effect contains the operation.
+function contains(e, op) {
+	return !!e && typeof e === 'object' && (e.op === op || Object.keys(e).some(k => k !== 'op' && contains(e[k], op)));
+}
+
+// rebuilds the expression/effect replacing the variable reads.
+function rewrite(e, fn) {
+	if (!e || typeof e !== 'object') {
+		return e;
+	}
+	if (Array.isArray(e)) {
+		return e.map(x => rewrite(x, fn));
+	}
+	if (e.op === 'var' && e.kind !== 'let') {
+		return fn(e) || e;
+	}
+	const n = {};
+	Object.keys(e).forEach(k => {
+		n[k] = k === 'op' ? e[k] : rewrite(e[k], fn);
+	});
+	return n;
+}
+
+// marks the names of the variables whose value does not exist anymore (see apply).
+const OVERWRITTEN = '@';
+
+export default class ArchRules {
+	/**
+	 * @param {string} arch - asm.arch
+	 * @param {number} bits - asm.bits
+	 */
+	constructor(arch, bits) {
+		this.bits = bits;
+		this.rules = rulesOf(arch, bits);
+	}
+
+	// registers set by a caller, from the ones of the calling convention.
+	args(names) {
+		return this.rules.args ? this.rules.args(names) : names;
+	}
+
+	// the arguments of the function with their registers at its start.
+	parameters(args) {
+		return this.rules.parameters ? this.rules.parameters(args) : args;
+	}
+
+	returned(reg, isPointer) {
+		return this.rules.returned ? this.rules.returned(reg, isPointer) : reg;
+	}
+
+	// null when the registers are the ones of the calling convention.
+	call(info, isSet, il) {
+		return this.rules.call ? this.rules.call(info, isSet, il) : null;
+	}
+
+	isTailCall(slot) {
+		return !!this.rules.isTailCall && this.rules.isTailCall(slot);
+	}
+
+	inlineCall(target, address) {
+		return this.rules.inlineCall ? this.rules.inlineCall(target, address) : null;
+	}
+
+	isCallData(il) {
+		return !!il && !!this.rules.isCallData && this.rules.isCallData(il);
+	}
+
+	get stackBias() {
+		return this.rules.stackBias || 0;
+	}
+
+	// the registers of a pair ([low, high]), or null.
+	pair(name) {
+		return this.rules.pair ? this.rules.pair(name) : null;
+	}
+
+	get clobbers() {
+		return this.rules.clobbers || [];
+	}
+
+	// the registers of the context with the ones added by the rules.
+	registers(regs) {
+		const known = new Set(regs.map(r => r.name));
+		return regs.concat((this.rules.registers || []).filter(r => !known.has(r.name)));
+	}
+
+	get entry() {
+		return this.rules.entry || null;
+	}
+
+	get harvard() {
+		return !!this.rules.harvard;
+	}
+
+	get analysisJumps() {
+		return !!this.rules.analysisJumps;
+	}
+
+	get usesRegisters() {
+		return !!this.rules.usesRegisters;
+	}
+
+	get packets() {
+		return !!this.rules.packets;
+	}
+
+	/**
+	 * Returns the names of the registers (of the context) which control the CPU.
+	 */
+	systemRegisters(regs) {
+		const { system } = this.rules;
+		return new Set(system ? regs.map(r => r.name).filter(system) : []);
+	}
+
+	/**
+	 * Must be called before apply, with the RzIL of all the instructions of the function.
+	 */
+	scan(list) {
+		if (this.rules.scan) {
+			this.rules.scan(list.filter(il => !!il));
+		}
+	}
+
+	/**
+	 * Applies the rules to the RzIL of an instruction; returns a new object.
+	 */
+	apply(il) {
+		if (!il) {
+			return il;
+		}
+		const { variable, set, effect } = this.rules;
+		if (variable) {
+			il = rewrite(il, n => variable(n, this.bits));
+		}
+		if (effect) {
+			il = effect(il);
+		}
+		if (!set) {
+			return il;
+		}
+		// values of the variables set by the instruction, in order.
+		const env = new Map();
+		// after r3 = r3 - 1 the r3 of the value is the old one: it is renamed, so the
+		// values can still be compared, but a replacement which reads it is rejected.
+		let writesCount = 0;
+		const overwrite = (name, value) => {
+			const old = { op: 'var', name: name + OVERWRITTEN + writesCount++ };
+			const rename = x => rewrite(x, n => (n.name === name ? Object.assign({}, n, old) : null));
+			env.delete(name);
+			env.forEach((x, key) => env.set(key, rename(x)));
+			if (value) {
+				env.set(name, rename(value));
+			}
+		};
+		const follow = e => {
+			for (let i = 0; e && e.op === 'var' && env.has(e.name) && i < 16; i++) {
+				e = env.get(e.name);
+			}
+			return e;
+		};
+		const list = (il.op === 'seq' ? il.list : [il]).map(e => {
+			if (e.op !== 'set') {
+				// a nested set is not tracked.
+				writes(e).forEach(name => overwrite(name));
+				return e;
+			}
+			const x = set(e, follow, this.bits);
+			overwrite(e.name, e.x);
+			return x && !reads(x).some(name => name.includes(OVERWRITTEN)) ? Object.assign({}, e, { x }) : e;
+		});
+		return list.length === 1 ? list[0] : { op: 'seq', list };
+	}
+}

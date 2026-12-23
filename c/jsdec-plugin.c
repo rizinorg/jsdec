@@ -23,9 +23,7 @@ typedef struct exec_context_t {
 #undef RZ_API
 #define RZ_API static
 #undef RZ_IPI
-#define RZ_IPI           static
-#define SETDESC(x, y)    rz_config_node_desc(x, y)
-#define SETPREF(x, y, z) SETDESC(rz_config_set(cfg, x, y), z)
+#define RZ_IPI static
 
 #define name_args(name)    (internal_##name##_args)
 #define name_help(name)    (internal_##name##_help)
@@ -96,7 +94,7 @@ static jsdec_t *jsdec_create(ExecContext *ec, const char *arg) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	jsdec_rizin_register(ctx, global);
+	jsdec_rizin_register(ctx, global, true);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);
@@ -163,22 +161,13 @@ command_handler(pddo, "--offsets");
 static bool rz_cmd_pdd_init(RzCore *core, void **user) {
 	(void)user;
 	RzCmd *rcmd = core->rcmd;
-	RzConfig *cfg = core->config;
 	RzCmdDesc *root_cd = rz_cmd_get_desc(rcmd, "pd");
 	if (!root_cd) {
 		rz_warn_if_reached();
 		return false;
 	}
 
-	rz_config_lock(cfg, false);
-	SETPREF("jsdec.asm", "false", "if true, shows pseudo next to the assembly.");
-	SETPREF("jsdec.blocks", "false", "if true, shows only scopes blocks.");
-	SETPREF("jsdec.casts", "false", "if false, hides all casts in the pseudo code.");
-	SETPREF("jsdec.debug", "false", "do not catch exceptions in jsdec.");
-	SETPREF("jsdec.highlight", "default", "highlights the current address.");
-	SETPREF("jsdec.paddr", "false", "if true, all xrefs uses physical addresses compare.");
-	SETPREF("jsdec.xrefs", "false", "if true, shows all xrefs in the pseudo code.");
-	rz_config_lock(cfg, true);
+	jsdec_config_register(core->config);
 
 	RzCmdDesc *pdd = rz_cmd_desc_group_new(rcmd, root_cd, "pdd", name_handler(pdd), &name_help(pdd), &pdd_usage);
 	if (!pdd) {
