@@ -987,7 +987,9 @@ function pure(e) {
 		case 'loadw': {
 			// loads from constant memory (i.e. literal pools)
 			const bits = n.op === 'load' ? 8 : n.bits;
-			const value = isConst(n.key) && memory && [8, 16, 32, 64].includes(bits) ? memory(n.key.value, bits) : null;
+			// a word addressed memory (see units in arch.js) counts n.unit bytes for each address
+			const address = isConst(n.key) ? n.key.value * BigInt(n.unit || 1) : null;
+			const value = address !== null && memory && [8, 16, 32, 64].includes(bits) ? memory(address, bits) : null;
 			return value === null || value === undefined ? n : bitv(value, bits);
 		}
 		case 'let':

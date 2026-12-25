@@ -261,8 +261,12 @@ export default class SSA {
 		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
 		this.isFunction = context.isFunction || (() => false);
-		// size of a stack slot in bytes
-		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
+		// width of the addresses
+		this.addressBits = context.mem_key_bits || context.pc_bits || 32;
+		// bits of each address of the memory: 8, unless it is word addressed (see units in arch.js)
+		this.unitBits = 8 * (context.addressUnit || 1);
+		// size of a stack slot in addresses: one word for a word addressed memory, otherwise a pointer
+		this.slot = context.addressUnit > 1 ? 1 : this.addressBits / 8;
 	}
 
 	/**
@@ -274,7 +278,8 @@ export default class SSA {
 		const overlap = () => {
 			const xs = x.offset;
 			const ys = y.offset;
-			return xs < ys + BigInt(Math.max(b.bits, 8) / 8) && ys < xs + BigInt(Math.max(a.bits, 8) / 8);
+			const size = bits => BigInt(Math.ceil(Math.max(bits, this.unitBits) / this.unitBits));
+			return xs < ys + size(b.bits) && ys < xs + size(a.bits);
 		};
 		if (!x.base && !y.base) {
 			return overlap();
@@ -317,7 +322,7 @@ export default class SSA {
 			this.simplify();
 		}
 		// the stack slots which become variables need their own versions.
-		this.locals = new StackVariables(this, roots, this.sp, this.slot * 8, this.stackArgs).run();
+		this.locals = new StackVariables(this, roots, this.sp, this.addressBits, this.stackArgs).run();
 		if (this.locals.promoted.size + this.locals.named.size > 0) {
 			this.construct();
 			this.simplify();
@@ -595,7 +600,7 @@ export default class SSA {
 				// latest store of each slot before the call
 				const found = new Map();
 				const blocked = new Set();
-				const slotBits = Number(slot) * 8;
+				const slotBits = Number(slot) * this.unitBits;
 				for (let k = c - 1; k >= 0; k--) {
 					const s = stmts[k];
 					if (s.kind === 'call' || s.kind === 'effect') {
@@ -606,7 +611,7 @@ export default class SSA {
 					}
 					const d = decompose(s.key);
 					const delta = d.offset - sp.offset;
-					const bits = s.bits || 8;
+					const bits = s.bits || this.unitBits;
 					if (this.isRelativeTo(s.key, sp) && delta >= 0n && delta % slot === 0n && bits === slotBits) {
 						const index = Number(delta / slot);
 						if (index < 16 && !found.has(index) && !blocked.has(index)) {

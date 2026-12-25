@@ -326,7 +326,7 @@ export default class StackVariables {
 		const list = Array.from(slots.values());
 		list.forEach(s => {
 			s.maxBits = Math.max(...s.sizes);
-			s.size = BigInt(Math.ceil(s.maxBits / 8));
+			s.size = BigInt(Math.ceil(s.maxBits / this.ssa.unitBits));
 			// the possible bytes, from the entry stack pointer
 			s.lo = s.off - this.slack(s.anchor);
 			s.hi = s.off + s.size;
@@ -335,7 +335,7 @@ export default class StackVariables {
 		const bad = new Set();
 		const escaped = new Set();
 		list.forEach(s => {
-			if (s.sizes.size !== 1 || Number(s.size) * 8 !== s.maxBits || list.some(o => o !== s && overlap(s, o))) {
+			if (s.sizes.size !== 1 || Number(s.size) * this.ssa.unitBits !== s.maxBits || list.some(o => o !== s && overlap(s, o))) {
 				bad.add(s);
 			}
 		});
@@ -421,7 +421,8 @@ export default class StackVariables {
 		this.classify();
 		const position = at => (at.anchor || '') + '@' + at.off;
 		// size (bits) of the variable of an escape, 0 for the arrays.
-		const sizeOf = e => (e.slot ? Number(e.slot.size) * 8 : this.objectSize(e.at) ? 0 : 8);
+		const unitBits = this.ssa.unitBits;
+		const sizeOf = e => (e.slot ? Number(e.slot.size) * unitBits : this.objectSize(e.at) ? 0 : unitBits);
 		const objects = new Map(this.escapes.filter(e => !e.slot).map(e => [position(e.at), e]));
 		// the stores become assignments at the end: their value can be a load or an address to rewrite.
 		const stores = [];
@@ -435,7 +436,7 @@ export default class StackVariables {
 				}
 				return;
 			}
-			const bits = Number(slot.size) * 8;
+			const bits = Number(slot.size) * unitBits;
 			result.at.set(slot.name, { off: slot.off, anchor: slot.anchor });
 			if (slot.kind === 'named') {
 				result.named.set(slot.name, { bits, size: null });
@@ -461,9 +462,9 @@ export default class StackVariables {
 			result.at.set(e.name, e.at);
 			if (!e.slot) {
 				// only the address is known (i.e. a buffer): an array up to the next object.
-				result.named.set(e.name, { bits: 8, size: this.objectSize(e.at) });
+				result.named.set(e.name, { bits: unitBits, size: this.objectSize(e.at) });
 			} else if (!result.named.has(e.name)) {
-				result.named.set(e.name, { bits: Number(e.slot.size) * 8, size: null });
+				result.named.set(e.name, { bits: Number(e.slot.size) * unitBits, size: null });
 			}
 			const address = { op: 'addrof', name: e.name, bits: this.bits, size: sizeOf(e) };
 			const node = e.parent[e.k];

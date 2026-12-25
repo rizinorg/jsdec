@@ -495,6 +495,8 @@ class Decompiler {
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
 		context = Object.assign({}, context, { regs: rules.registers(context.regs) });
 		this.context = context;
+		// bytes of each data address (see arch.js)
+		this.addressUnit = BigInt(rules.addressUnit);
 		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
 		const addresses = new Set(graph.blocks.map(b => b.address));
@@ -536,13 +538,20 @@ class Decompiler {
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
 		this.blocks.forEach(b => {
+			if (b.conditional && b.term && b.term.kind === 'cond' && b.term.x && (b.term.x.op === 'b1' || b.term.x.op === 'b0')) {
+				// the simplifications found the side which is taken (i.e. the check of a
+				// counted loop before its first iteration): the other one is not reached.
+				b.jump = b.term.x.op === 'b1' ? b.jump : b.fail;
+				b.fail = undefined;
+				b.term = null;
+			}
 			b.pure = b.conditional && !!b.term.x && b.stmts.length === 0;
 		});
 	}
@@ -592,13 +601,14 @@ class Decompiler {
 	 */
 	setEntryValues(entry) {
 		const block = this.blocks.get(this.graph.entry);
-		const isUsed = entry && Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(entry.status)));
+		const isUsed = e => !e.status || Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(e.status)));
 		// in a loop the values would be set again
 		const isTarget = b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).includes(this.graph.entry);
 		if (!block || !block.ops.length || Array.from(this.blocks.values()).some(isTarget)) {
 			return;
 		}
-		const values = this.signature.registers().concat(isUsed ? entry.values.map(v => Object.assign({ bits: 1 }, v)) : []);
+		const flags = [].concat(entry || []).filter(isUsed).flatMap(e => e.values.map(v => Object.assign({ bits: 1 }, v)));
+		const values = this.signature.registers().concat(flags);
 		block.stmts.unshift(...values.map(({ name, x, bits }) => ({ kind: 'assign', name, x: Fold.pure(x), bits, local: false, isEntry: true, op: block.ops[0] })));
 	}
 
@@ -769,15 +779,17 @@ class Decompiler {
 	// call argument: constants pointing to strings are printed as strings.
 	argument(x) {
 		if (x.op === 'bitv' && x.bits >= 16 && x.value > 0xffn) {
+			// the address of the string in the binary (the data addresses can count words)
+			const address = x.value * this.addressUnit;
 			let text = null;
 			try {
-				text = rizin.string_at(x.value);
+				text = rizin.string_at(address);
 			} catch (e) {
 				text = null;
 			}
 			if (text !== null) {
 				// preserve valid escape sequences from rizin while escaping quotes and raw backslashes.
-				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"', x.value);
+				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"', address);
 			}
 		}
 		return this.printer.expr(x);

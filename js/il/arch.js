@@ -46,9 +46,15 @@
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
- *                a status register, when the rules split it)
+ *                a status register, when the rules split it), or the new width of a
+ *                register of the context (when the rules rewrite its values)
  *   entry => { status, values: [{ name, x }] } the values of these registers at the start
- *            of a function, used when it reads the whole register (status)
+ *            of a function, used when it reads the whole register (status) or always, when
+ *            there is no status; or a list of them
+ *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
+ *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
+ *             (i.e. the 16 bits word addresses of the TMS320C54x); the accesses are
+ *             rewritten to use the data addresses (see units)
  * Everything else is generic and must not be added here.
  */
 
@@ -70,6 +76,7 @@ import AVR from './arch.avr.js';
 import H8300 from './arch.h8300.js';
 import PIC from './arch.pic.js';
 import MSP430 from './arch.msp430.js';
+import TMS320 from './arch.tms320.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -194,6 +201,8 @@ function rulesOf(arch, bits) {
 			return MSP430(HELPERS);
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
+		case 'tms320':
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -253,6 +262,76 @@ function rewrite(e, fn) {
 	return n;
 }
 
+/**
+ * Rewrites the accesses of a word addressed memory: a byte address a * unit becomes the
+ * data address a, truncated to its bits and zero extended to the width of the RzIL
+ * addresses; the access is marked with the unit (the constant loads read unit * address).
+ * The addresses which are not a multiple of the unit are kept.
+ */
+function units(e, memory) {
+	const unit = BigInt(memory.unit);
+	const bits = memory.bits;
+	const isZeroFill = x => !x.fill || x.fill.op === 'b0';
+	// the data address of a byte address and the width of the byte address, or null
+	const scale = k => {
+		if (!k || typeof k !== 'object') {
+			return null;
+		}
+		switch (k.op) {
+			case 'bitv':
+				return k.value % unit === 0n ? { x: bitv(k.value / unit, k.bits), width: k.bits } : null;
+			case 'mul': {
+				const [c, x] = k.y && k.y.op === 'bitv' ? [k.y, k.x] : [k.x, k.y];
+				return c && c.op === 'bitv' && c.value === unit ? { x, width: c.bits } : null;
+			}
+			case 'shiftl':
+				return k.y && k.y.op === 'bitv' && isZeroFill(k) && 1n << k.y.value === unit && k.x.op === 'cast' ? { x: k.x, width: k.x.bits } : null;
+			case 'add':
+			case 'sub': {
+				const x = scale(k.x);
+				const y = scale(k.y);
+				return x && y && x.width === y.width ? { x: { op: k.op, x: x.x, y: y.x }, width: x.width } : null;
+			}
+			default:
+				return null;
+		}
+	};
+	// the value truncated to the bits of the data addresses (the additions are exact modulo 2^bits)
+	const truncate = x => {
+		if (x.op === 'bitv') {
+			return bitv(x.value & ((1n << BigInt(bits)) - 1n), bits);
+		} else if (x.op === 'cast' && isZeroFill(x) && x.x.op === 'var') {
+			// the zero extension of a register: the register when it has the bits (otherwise extended to them)
+			return { op: 'cast', bits, fill: { op: 'b0' }, x: x.x };
+		} else if (['add', 'sub', 'mul', 'logand', 'logor', 'logxor'].includes(x.op)) {
+			return { op: x.op, x: truncate(x.x), y: truncate(x.y) };
+		} else if (x.op === 'shiftl' && x.y.op === 'bitv' && isZeroFill(x)) {
+			return { op: 'shiftl', x: truncate(x.x), y: x.y, fill: x.fill };
+		}
+		return { op: 'cast', bits, fill: { op: 'b0' }, x };
+	};
+	const visit = n => {
+		if (!n || typeof n !== 'object') {
+			return n;
+		} else if (Array.isArray(n)) {
+			return n.map(visit);
+		}
+		const copy = {};
+		Object.keys(n).forEach(k => {
+			copy[k] = k === 'op' ? n[k] : visit(n[k]);
+		});
+		if (['load', 'loadw', 'store', 'storew'].includes(n.op)) {
+			const scaled = scale(copy.key);
+			if (scaled) {
+				copy.key = { op: 'cast', bits: scaled.width, fill: { op: 'b0' }, x: truncate(scaled.x) };
+				copy.unit = memory.unit;
+			}
+		}
+		return copy;
+	};
+	return visit(e);
+}
+
 // marks the names of the variables whose value does not exist anymore (see apply).
 const OVERWRITTEN = '@';
 
@@ -310,10 +389,11 @@ export default class ArchRules {
 		return this.rules.clobbers || [];
 	}
 
-	// the registers of the context with the ones added by the rules.
+	// the registers of the context with the ones added (or changed) by the rules.
 	registers(regs) {
+		const rules = new Map((this.rules.registers || []).map(r => [r.name, r]));
 		const known = new Set(regs.map(r => r.name));
-		return regs.concat((this.rules.registers || []).filter(r => !known.has(r.name)));
+		return regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
 	}
 
 	get entry() {
@@ -322,6 +402,11 @@ export default class ArchRules {
 
 	get harvard() {
 		return !!this.rules.harvard;
+	}
+
+	// bytes of each data address (see units)
+	get addressUnit() {
+		return this.rules.memory ? this.rules.memory.unit : 1;
 	}
 
 	get analysisJumps() {
@@ -366,6 +451,9 @@ export default class ArchRules {
 		}
 		if (effect) {
 			il = effect(il);
+		}
+		if (this.rules.memory) {
+			il = units(il, this.rules.memory);
 		}
 		if (!set) {
 			return il;
