@@ -766,6 +766,22 @@ function pure(e) {
 			return bitv((x.x.value << BigInt(low)) & y.value, y.bits);
 		}
 	}
+	if (n.op === 'logand' && isConst(y) && x && x.op === 'cast' && x.fill && x.fill.op !== 'b0') {
+		// (sign extension of v) & mask of the bits of v => zero extension of v
+		const bits = deepWidth(x.x);
+		if (bits && bits < x.bits && y.value === mask(bits)) {
+			return pure({ op: 'cast', bits: x.bits, fill: { op: 'b0' }, x: x.x });
+		}
+	}
+	if (n.op === 'shiftr' && n.fill && n.fill.op === 'msb' && equal(n.fill.x, x) && isConst(y) && x && x.op === 'shiftl' && (!x.fill || x.fill.op === 'b0') && isConst(x.y) && x.y.value === y.value) {
+		// (v << k) >> k (arithmetic) => sign extension of the lowest bits of v (i.e. char arithmetic)
+		const bits = deepWidth(x.x);
+		const k = Number(y.value);
+		if (bits && k > 0 && k < bits) {
+			const low = pure({ op: 'cast', bits: bits - k, fill: { op: 'b0' }, x: x.x });
+			return pure({ op: 'cast', bits, fill: { op: 'msb', x: low }, x: low });
+		}
+	}
 	const zero = e => isConst(e) && e.value === 0n;
 	if (zero(y) && ZERO_IDENTITY.has(n.op)) {
 		// x + 0 => x, x >> 0 => x

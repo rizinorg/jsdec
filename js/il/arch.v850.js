@@ -17,9 +17,15 @@ const FLAGS = { z: 0, s: 1, ov: 2, cy: 3, sat: 4 };
 
 const isFalse = e => !!e && e.op === 'b0';
 
-export default function v850(h) {
+/**
+ * The rules of the architectures with the PSW of the V850 (i.e. V810 too).
+ * @param {Object} h - the helpers of arch.js
+ * @param {Object} bits - { name of the flag: its bit in PSW }
+ * @returns {Object} the rules (see arch.js)
+ */
+export function pswRules(h, bits) {
 	const { msb, xor, slt } = h;
-	const status = statusBits(h, PSW, FLAGS);
+	const status = statusBits(h, PSW, bits);
 
 	const ZERO = { op: 'bitv', value: 0n };
 	const xorOf = (x, y) => ({ op: 'logxor', x, y });
@@ -48,4 +54,8 @@ export default function v850(h) {
 		effect: status.effect,
 		set: (e, follow) => (isFalse(e.x) ? null : flags(e, follow)),
 	};
+}
+
+export default function v850(h) {
+	return pswRules(h, FLAGS);
 }

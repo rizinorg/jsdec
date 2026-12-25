@@ -61,6 +61,7 @@ import SUPERH from './arch.sh.js';
 import HEXAGON from './arch.hexagon.js';
 import SPARC from './arch.sparc.js';
 import V850 from './arch.v850.js';
+import V810 from './arch.v810.js';
 import TRICORE from './arch.tricore.js';
 import M68K from './arch.m68k.js';
 import XTENSA from './arch.xtensa.js';
@@ -173,6 +174,8 @@ function rulesOf(arch, bits) {
 			return SPARC(HELPERS, bits);
 		case 'v850':
 			return V850(HELPERS);
+		case 'v810':
+			return V810(HELPERS);
 		case 'tricore':
 			return TRICORE(HELPERS);
 		case 'm68k':
