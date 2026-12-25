@@ -94,7 +94,7 @@ static jsdec_t *jsdec_create(ExecContext *ec, const char *arg) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	jsdec_rizin_register(ctx, global, true);
+	jsdec_rizin_register(ctx, global);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);

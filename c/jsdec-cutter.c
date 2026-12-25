@@ -64,8 +64,7 @@ static jsdec_t *jsdec_create(ExecContext *ec) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	// the experimental RzIL decompiler (jsdec.il) is not supported by cutter.
-	jsdec_rizin_register(ctx, global, false);
+	jsdec_rizin_register(ctx, global);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);

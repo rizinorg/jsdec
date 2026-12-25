@@ -44,8 +44,8 @@ function decompile_offset(architecture, fcnname) {
 const GENERIC = ['--help', '--issue', '--architectures'];
 
 function main() {
-	// experimental RzIL decompiler (jsdec.il); cutter does not support it.
-	if (rizin.il_supported && rizin.config_bool('jsdec.il') && !process.args.some(x => GENERIC.includes(x))) {
+	// experimental RzIL decompiler (jsdec.il)
+	if (rizin.config_bool('jsdec.il') && !process.args.some(x => GENERIC.includes(x))) {
 		ilmain(process.args);
 		return;
 	}

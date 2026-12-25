@@ -211,8 +211,7 @@ RIZIN_NATIVE(graph) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Registers the jsdec options; `jsdec.il` (experimental RzIL decompiler) is
- * registered only when the caller supports it.
+ * Registers the jsdec options, including `jsdec.il` (experimental RzIL decompiler).
  */
 static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly.", false);
@@ -931,12 +930,10 @@ static const RizinNativeEntry rizin_natives[] = {
 };
 
 /**
- * Creates the `rizin` global object holding all the native functions;
- * `rizin.il_supported` tells whether the `jsdec.il` option exists.
+ * Creates the `rizin` global object holding all the native functions.
  */
-static void jsdec_rizin_register(JSContext *ctx, JSValue global, bool il) {
+static void jsdec_rizin_register(JSContext *ctx, JSValue global) {
 	JSValue rizin = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, rizin, "il_supported", JS_NewBool(ctx, il));
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(rizin_natives); i++) {
 		const RizinNativeEntry *entry = &rizin_natives[i];
 		JS_SetPropertyStr(ctx, rizin, entry->name, JS_NewCFunction(ctx, entry->func, entry->name, entry->length));

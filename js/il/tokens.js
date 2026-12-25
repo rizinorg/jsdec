@@ -4,6 +4,8 @@
 /*
  * Tokens of the output: the printers build each line as a list of tokens,
  * [kind, text] pairs, and the theme renders them (with or without colors).
+ * A token can have a third element, the address it refers to (i.e. the one of
+ * a called function or of a string), used by the annotations (annotation.js).
  * Nothing is ever parsed back from the text.
  */
 
@@ -27,7 +29,7 @@ const K = {
 
 /**
  * Concatenates tokens, token lists and strings (plain text) into one token list.
- * @returns {Array} [[kind, text], ...]
+ * @returns {Array} [[kind, text, address?], ...]
  */
 function cat(...parts) {
 	const out = [];
@@ -36,7 +38,7 @@ function cat(...parts) {
 			return;
 		} else if (typeof p === 'string') {
 			out.push([K.plain, p]);
-		} else if (p.length === 2 && typeof p[0] === 'string' && typeof p[1] === 'string' && K[p[0]] === p[0]) {
+		} else if ((p.length === 2 || p.length === 3) && typeof p[0] === 'string' && typeof p[1] === 'string' && K[p[0]] === p[0]) {
 			// a single token
 			out.push(p);
 		} else {
@@ -47,9 +49,9 @@ function cat(...parts) {
 	return out;
 }
 
-// a single token
-function tok(kind, text) {
-	return [kind, text];
+// a single token; address (BigInt) is what it refers to, when it is known.
+function tok(kind, text, address) {
+	return address === undefined || address === null ? [kind, text] : [kind, text, address];
 }
 
 // joins token lists with a separator (string or tokens)

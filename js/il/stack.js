@@ -3,8 +3,10 @@
 
 /*
  * Stack variables: the memory accesses at a constant offset from the stack
- * pointer at the function entry become variables (var_<hex> below it,
- * arg_<hex> above it), when the address of the slot never escapes.
+ * pointer at the function entry become variables, when the address of the slot
+ * never escapes. A slot has the name of the variable of rizin at the same offset
+ * (which is also relative to the stack pointer at the entry), otherwise the one
+ * rizin would give it: var_<hex>h below the entry stack pointer, arg_<hex>h above it.
  * The slots whose address escapes keep their memory semantics, but they are
  * named too: their accesses print as the variable and their address as &var.
  *
@@ -38,9 +40,10 @@ function walk(parent, k, fn) {
 	Object.keys(e).forEach(c => c !== 'op' && walk(e, c, fn));
 }
 
+// name given by rizin to a stack variable (see rz_analysis_extract_vars)
 function hexName(offset) {
 	const abs = offset < 0n ? -offset : offset;
-	return (offset < 0n ? 'var_' : 'arg_') + abs.toString(16);
+	return (offset < 0n ? 'var_' : 'arg_') + abs.toString(16) + 'h';
 }
 
 const same = (a, b) => a === b || (!!a && !!b && a.off === b.off && a.anchor === b.anchor && a.low === b.low);
@@ -367,10 +370,12 @@ export default class StackVariables {
 			const param = anchor ? null : this.ssa.params.get(off);
 			return param && (isVariable || !param.isCopy) ? param.name : null;
 		};
+		// the offsets of an aligned stack pointer are not the ones of rizin.
+		const rizinName = (off, anchor) => (anchor ? null : this.ssa.stackNames.get(off) || null);
 		const name = (off, anchor, isVariable) => {
 			const id = (anchor || '') + '@' + off;
 			const position = anchor ? off : off - this.ssa.stackBias;
-			const base = argument(position, anchor, isVariable) || hexName(position);
+			const base = argument(position, anchor, isVariable) || rizinName(position, anchor) || hexName(position);
 			let n = base;
 			for (let i = 1; used.has(n) && used.get(n) !== id; i++) {
 				n = base + '_' + i;
@@ -402,10 +407,11 @@ export default class StackVariables {
 	}
 
 	/**
-	 * Rewrites the accesses; returns { promoted: name => bits, named: name => { bits, size } }.
+	 * Rewrites the accesses; returns { promoted: name => bits, named: name => { bits, size },
+	 * at: name => { off, anchor } }.
 	 */
 	run() {
-		const result = { promoted: new Map(), named: new Map() };
+		const result = { promoted: new Map(), named: new Map(), at: new Map() };
 		if (!this.sp) {
 			return result;
 		}
@@ -430,6 +436,7 @@ export default class StackVariables {
 				return;
 			}
 			const bits = Number(slot.size) * 8;
+			result.at.set(slot.name, { off: slot.off, anchor: slot.anchor });
 			if (slot.kind === 'named') {
 				result.named.set(slot.name, { bits, size: null });
 				const address = { op: 'addrof', name: slot.name, bits: this.bits, size: bits };
@@ -451,6 +458,7 @@ export default class StackVariables {
 			if (!e.parent) {
 				return;
 			}
+			result.at.set(e.name, e.at);
 			if (!e.slot) {
 				// only the address is known (i.e. a buffer): an array up to the next object.
 				result.named.set(e.name, { bits: 8, size: this.objectSize(e.at) });

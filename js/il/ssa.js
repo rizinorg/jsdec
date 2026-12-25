@@ -255,6 +255,8 @@ export default class SSA {
 		this.pc = context.pc;
 		// offset from the entry stack pointer => { name, isCopy } of the argument
 		this.params = context.params || new Map();
+		// offset from the entry stack pointer => name of the stack variable of rizin
+		this.stackNames = context.stackNames || new Map();
 		// offset of the top of the stack from the stack pointer (see arch.js)
 		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
@@ -500,8 +502,10 @@ export default class SSA {
 
 	/**
 	 * Variables still used after the simplifications, i.e. the stack ones and the
-	 * temporaries (which are not registers): [{ name, bits, size }]
-	 * sorted by name; size is set for the arrays (objects known only by their address).
+	 * temporaries (which are not registers): [{ name, bits, size }]; size is set for the
+	 * arrays (objects known only by their address). The stack variables come first, sorted
+	 * by their offset (the ones of an aligned stack pointer after the others, by anchor),
+	 * then the temporaries sorted by name.
 	 */
 	variables() {
 		const names = new Set();
@@ -545,10 +549,20 @@ export default class SSA {
 		const named = Array.from(this.locals.named).map(([name, v]) => ({ name, bits: v.bits, size: v.size }));
 		const stack = promoted.concat(named);
 		stack.forEach(v => temporaries.delete(v.name));
+		const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+		const order = (a, b) => {
+			const x = this.locals.at.get(a.name);
+			const y = this.locals.at.get(b.name);
+			if (!x || !y) {
+				// the temporaries after the stack variables
+				return compare(!x, !y) || compare(a.name, b.name);
+			}
+			return compare(x.anchor !== null, y.anchor !== null) || compare(x.anchor || '', y.anchor || '') || compare(x.off, y.off) || compare(a.name, b.name);
+		};
 		return stack
 			.concat(Array.from(temporaries).map(([name, bits]) => ({ name, bits, size: null })))
 			.filter(v => names.has(v.name) && !this.printer.params.has(v.name))
-			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+			.sort(order);
 	}
 
 	simplify() {

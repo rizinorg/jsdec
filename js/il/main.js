@@ -11,6 +11,7 @@
  * - the structurer converts the control flow graph into an AST
  * - the printer converts the statements into C-like code
  * - assembly.js adds the instructions next to the code (pdda)
+ * - annotation.js converts the code into the annotated code (pddA, cutter)
  */
 
 import Structurer from './structurer.js';
@@ -24,6 +25,7 @@ import Widths from './widths.js';
 import RegisterUse from './registers.js';
 import Signature from './signature.js';
 import Assembly from './assembly.js';
+import annotate from './annotation.js';
 import { K, cat, tok, join, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
@@ -65,6 +67,13 @@ function isFunction(address) {
 }
 
 const isNop = e => e.op === 'nop' || e.op === 'empty';
+
+// offset from the entry stack pointer => name, of the stack variables of rizin (see stack.js)
+function stackNames() {
+	return new Map(rizin.variables()
+		.filter(v => v.stack !== undefined)
+		.map(v => [BigInt(v.stack), v.name]));
+}
 
 /**
  * Resolves the destination of the final jump of an instruction when it is a
@@ -504,7 +513,8 @@ class Decompiler {
 		this.condNodes = new Map();
 		this.labels = new Set();
 		this.printed = new Set();
-		this.asm = options.assembly ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
+		// the marks of the instructions are used by the assembly and by the annotations.
+		this.asm = options.assembly || options.annotation ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
 		const system = rules.systemRegisters(context.regs);
 		const used = new Set();
 		if (system.size) {
@@ -526,7 +536,7 @@ class Decompiler {
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackBias: rules.stackBias, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
@@ -767,7 +777,7 @@ class Decompiler {
 			}
 			if (text !== null) {
 				// preserve valid escape sequences from rizin while escaping quotes and raw backslashes.
-				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"');
+				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"', x.value);
 			}
 		}
 		return this.printer.expr(x);
@@ -787,7 +797,7 @@ class Decompiler {
 		if (!target) {
 			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {
-			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16));
+			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16), target.value);
 		}
 		return cat('(*', this.printer.wrap(target, 14, false), ')');
 	}
@@ -822,7 +832,7 @@ class Decompiler {
 			case 'call': {
 				const ret = this.ssa.callResult(s);
 				const result = ret ? cat(printer.variable(ret), ' = ') : null;
-				const name = s.name ? tok(K.call, s.name) : this.callName(s.target);
+				const name = s.name ? tok(K.call, s.name, s.target && s.target.op === 'bitv' ? s.target.value : null) : this.callName(s.target);
 				return [cat(ind, result, name, ' (', join(s.args.map(x => this.argument(x)), ', '), ');')];
 			}
 			case 'effect':
@@ -985,20 +995,40 @@ function collect(stmts, labels) {
 }
 
 // options of the pdd subcommands which are supported by this decompiler.
-const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all' };
+const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all', '--annotation': 'annotation' };
 
-// parses the arguments; returns { assembly, all, color } or null when there is an unsupported one.
+// prints the annotated code (i.e. for cutter), converting the addresses to strings.
+function printAnnotated(result) {
+	console.log(JSON.stringify(result, (key, value) => (typeof value === 'bigint' ? value.toString() : value)));
+}
+
+// prints a message; the annotated code is always JSON, so the message becomes a comment.
+function report(options, text) {
+	if (!options.annotation) {
+		console.log(text);
+		return;
+	}
+	printAnnotated(annotate([cat(comment('/* ' + text.replace(/\*\//g, '* /') + ' */'))], 0n, new Set()));
+}
+
+// parses the arguments; returns { assembly, all, color, annotation } or null when there is an unsupported one.
 function parse(args) {
-	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0 };
+	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0, annotation: false };
 	const used = args.filter(x => x !== '');
 	const unknown = used.filter(x => !OPTIONS[x]);
-	if (unknown.length) {
-		console.log('jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
-		return null;
-	}
 	used.forEach(x => {
 		options[OPTIONS[x]] = true;
 	});
+	if (unknown.length) {
+		report(options, 'jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
+		return null;
+	}
+	if (options.annotation) {
+		// the annotated code is only the code of one function, without colors.
+		options.assembly = false;
+		options.all = false;
+		options.color = false;
+	}
 	return options;
 }
 
@@ -1007,16 +1037,20 @@ function decompileFunction(context, options) {
 	try {
 		const graph = rizin.il_graph();
 		if (!graph.blocks.length) {
-			console.log('jsdec.il: no blocks found, please analyze the function first.');
+			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
 		const decompiler = new Decompiler(context, graph, options);
 		const code = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
-		const lines = decompiler.asm ? decompiler.asm.layout(code) : code;
+		if (options.annotation) {
+			printAnnotated(annotate(code, graph.entry, decompiler.printer.params));
+			return;
+		}
+		const lines = options.assembly ? decompiler.asm.layout(code) : code;
 		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
 		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
-		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));
+		report(options, 'jsdec.il: ' + e + '\n' + (e.stack || ''));
 	}
 }
 
@@ -1030,7 +1064,7 @@ export default function main(args) {
 	}
 	const context = rizin.il_context();
 	if (!context) {
-		console.log('jsdec.il: this architecture does not support RzIL.');
+		report(options, 'jsdec.il: this architecture does not support RzIL.');
 		return;
 	}
 	const constants = new Map();
