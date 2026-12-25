@@ -68,6 +68,7 @@ import GB from './arch.gb.js';
 import AVR from './arch.avr.js';
 import H8300 from './arch.h8300.js';
 import PIC from './arch.pic.js';
+import MSP430 from './arch.msp430.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -186,6 +187,8 @@ function rulesOf(arch, bits) {
 			return AVR(HELPERS);
 		case 'h8300':
 			return H8300(HELPERS);
+		case 'msp430':
+			return MSP430(HELPERS);
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':

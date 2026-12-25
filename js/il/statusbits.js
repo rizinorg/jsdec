@@ -145,6 +145,12 @@ export default function statusBits(h, status, flags, width = 32) {
 				} else if (x && y && (x.value !== undefined || y.value !== undefined)) {
 					return x.value !== undefined ? y : x;
 				}
+				// two conditions for the same bit (i.e. a flag set twice: c |= src == 0)
+				const cx = x && asCondition(x);
+				const cy = y && asCondition(y);
+				if (cx && cy) {
+					return { cond: e.op === 'logand' ? h.and(cx, cy) : h.or(cx, cy) };
+				}
 				// x & 1
 				return n === 0n && isNumber(e.y, 1n) && e.op === 'logand' ? { cond: h.inv(h.isZero(e)) } : null;
 			}
@@ -196,6 +202,8 @@ export default function statusBits(h, status, flags, width = 32) {
 
 	const bitsOf = (e, len = width) => Array.from({ length: Math.max(width, len) }, (_, n) => bitOf(e, BigInt(n)));
 	const isFlag = b => b.bit !== undefined && names.has(b.bit);
+	// the condition of a bit which is a condition or a flag, otherwise null
+	const asCondition = b => (b.cond !== undefined ? b.cond : isFlag(b) ? flag(names.get(b.bit)) : null);
 
 	// the condition of a bit returned by bitOf
 	function condition(b) {
@@ -218,19 +226,23 @@ export default function statusBits(h, status, flags, width = 32) {
 		return new Map([...names.keys()].filter(n => bits[n].bit !== n).map(n => [n, condition(bits[n])]));
 	}
 
-	// true when an expression changes only the other bits: (status & mask) | x, or status & mask
-	function keepsFlags(e) {
-		const kept = e.op === 'logor' ? e.x : e;
-		if (kept.op !== 'logand' || !isStatus(kept.x) || !isNumber(kept.y) || (kept.y.value & FLAGS_MASK) !== FLAGS_MASK) {
-			return false;
+	// true when an expression changes only the other bits: status | 0xf0, (status & mask) | x, ...
+	const keepsFlags = e => [...names.keys()].every(n => {
+		const b = bitOf(e, n);
+		return !!b && b.bit === n;
+	});
+
+	// the value of a write which keeps the flags: the status register is used as it is (its
+	// flags are not read, they are not changed), the rest is read.
+	function keepStatus(e) {
+		if (isStatus(e)) {
+			return e;
+		} else if (e.op === 'logand' || e.op === 'logor') {
+			return Object.assign({}, e, { x: keepStatus(e.x), y: keepStatus(e.y) });
+		} else if (e.op === 'ite') {
+			return Object.assign({}, e, { cond: read(e.cond), x: keepStatus(e.x), y: keepStatus(e.y) });
 		}
-		if (e.op === 'logor') {
-			return [...names.keys()].every(n => {
-				const b = bitOf(e.y, n);
-				return !!b && b.value === 0n;
-			});
-		}
-		return true;
+		return read(e);
 	}
 
 	// sets the flags; the ones which need the old value of another flag are computed before.
@@ -247,7 +259,7 @@ export default function statusBits(h, status, flags, width = 32) {
 	// status = ... => the list of the effects which set the flags and the other bits
 	function writeStatus(e) {
 		if (keepsFlags(e.x)) {
-			return [e.x.op === 'logor' ? set(status, Object.assign({}, e.x, { y: read(e.x.y) })) : set(status, e.x)];
+			return [set(status, keepStatus(e.x))];
 		}
 		const bits = changes(e.x);
 		if (bits) {

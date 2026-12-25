@@ -872,6 +872,20 @@ function pure(e) {
 	if (n.op === 'is_zero' && isZeroExtension(x) && PROMOTABLE.has(x.x.op)) {
 		return pure({ op: 'is_zero', x: x.x });
 	}
+	if (n.op === 'add') {
+		// ~a + c => (c - 1) - a, which is -a when c is 1 (i.e. a subtraction done as dst + ~src + 1)
+		const [not, c] = x && x.op === 'lognot' && isConst(y) ? [x, y] : y && y.op === 'lognot' && isConst(x) ? [y, x] : [null, null];
+		if (not) {
+			const value = (c.value - 1n) & mask(c.bits);
+			return value === 0n ? pure({ op: 'neg', x: not.x }) : pure({ op: 'sub', x: bitv(value, c.bits), y: not.x });
+		}
+		// a + -b => a - b
+		if (y && y.op === 'neg') {
+			return pure({ op: 'sub', x, y: y.x });
+		} else if (x && x.op === 'neg') {
+			return pure({ op: 'sub', x: y, y: x.x });
+		}
+	}
 	// (a + c1) + c2 => a + (c1 + c2), also with sub.
 	if ((n.op === 'add' || n.op === 'sub') && isConst(y) && x && (x.op === 'add' || x.op === 'sub') && isConst(x.y) && x.y.bits === y.bits) {
 		const inner = x.op === 'add' ? x.y.value : -x.y.value;
