@@ -793,9 +793,10 @@ static RzCallable *callable_from_debug_info(RzAnalysis *analysis, RzAnalysisFunc
 }
 
 /**
- * Returns the declaration of the function at the current offset as { ret?, known, variadic,
- * args: [argument] } or null; known is true when it comes from the debug data or the types
- * database, and ret is missing when the returned type is unknown.
+ * Returns the declaration of the function at the current offset as { ret?, ret_bits, known,
+ * variadic, args: [argument] } or null; known is true when it comes from the debug data or
+ * the types database, ret is missing when the returned type is unknown and ret_bits is the
+ * size of the returned integer or pointer (0 when it is something else).
  */
 RIZIN_NATIVE(il_signature) {
 	RIZIN_CHECK_ARGC(0);
@@ -821,6 +822,10 @@ RIZIN_NATIVE(il_signature) {
 	if (ret) {
 		js_set_string(ctx, object, "ret", ret);
 		free(ret);
+		bool is_signed = false;
+		bool is_pointer = false;
+		bool scalar = signature_is_scalar(typedb, callable->ret, &is_signed, &is_pointer);
+		js_il_set_u32(ctx, object, "ret_bits", scalar ? signature_type_size(typedb, callable->ret, true) : 0);
 	} else if (has_debug_info) {
 		// DWARF has no type for the functions which return nothing.
 		js_set_string(ctx, object, "ret", "void");

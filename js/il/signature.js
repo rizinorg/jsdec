@@ -35,6 +35,8 @@ export default class Signature {
 	constructor(info, used, regs, rules) {
 		this.known = !!info && info.known;
 		this.ret = info && info.ret ? info.ret : null;
+		// size of the returned integer or pointer, 0 when it is unknown
+		this.retBits = info && info.ret_bits ? info.ret_bits : 0;
 		this.variadic = !!info && info.variadic;
 		const names = new Set(used);
 		let isKnown = true;

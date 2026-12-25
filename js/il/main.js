@@ -530,7 +530,7 @@ class Decompiler {
 		this.printer.setParams(this.signature.names);
 		const registers = context.cc || !rules.usesRegisters ? null : new RegisterUse(context, () => new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')));
 		const results = registers ? registers.results(graph.entry) : [];
-		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer);
+		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer, this.signature.retBits);
 		// the results and the arguments are the registers which are used (see registers.js)
 		this.hasRegisters = !!registers;
 		if (registers) {

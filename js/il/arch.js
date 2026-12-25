@@ -29,7 +29,8 @@
  *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
  *   clobbers => the registers changed by a call which are not in the calling convention
- *   returned(reg, isPointer) => the register of the returned value
+ *   returned(reg, isPointer, bits) => the register of the returned value, from the one of the calling
+ *                                     convention and the type (bits is 0 when its size is unknown)
  *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
  *                       the caller of this one
  *   inlineCall(target, address) => the effect of the called function, which replaces the call at
@@ -53,7 +54,8 @@
  *            there is no status; or a list of them
  *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
  *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
- *             (i.e. the 16 bits word addresses of the TMS320C54x); the accesses are
+ *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
+ *             pointers when they are wider than the RzIL addresses); the accesses are
  *             rewritten to use the data addresses (see units)
  * Everything else is generic and must not be added here.
  */
@@ -307,6 +309,9 @@ function units(e, memory) {
 			return { op: x.op, x: truncate(x.x), y: truncate(x.y) };
 		} else if (x.op === 'shiftl' && x.y.op === 'bitv' && isZeroFill(x)) {
 			return { op: 'shiftl', x: truncate(x.x), y: x.y, fill: x.fill };
+		} else if (x.op === 'ite') {
+			// an address which depends on a mode (i.e. the TMS320C55x ARMS)
+			return { op: 'ite', cond: x.cond, x: truncate(x.x), y: truncate(x.y) };
 		}
 		return { op: 'cast', bits, fill: { op: 'b0' }, x };
 	};
@@ -323,7 +328,10 @@ function units(e, memory) {
 		if (['load', 'loadw', 'store', 'storew'].includes(n.op)) {
 			const scaled = scale(copy.key);
 			if (scaled) {
-				copy.key = { op: 'cast', bits: scaled.width, fill: { op: 'b0' }, x: truncate(scaled.x) };
+				// a data address wider than the byte address is the value of a register
+				// (i.e. a pointer), which the byte address only truncates
+				const x = truncate(scaled.x);
+				copy.key = bits < scaled.width ? { op: 'cast', bits: scaled.width, fill: { op: 'b0' }, x } : x;
 				copy.unit = memory.unit;
 			}
 		}
@@ -355,8 +363,8 @@ export default class ArchRules {
 		return this.rules.parameters ? this.rules.parameters(args) : args;
 	}
 
-	returned(reg, isPointer) {
-		return this.rules.returned ? this.rules.returned(reg, isPointer) : reg;
+	returned(reg, isPointer, bits) {
+		return this.rules.returned ? this.rules.returned(reg, isPointer, bits) : reg;
 	}
 
 	// null when the registers are the ones of the calling convention.
