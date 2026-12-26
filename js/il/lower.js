@@ -472,7 +472,7 @@ export default class Lowering {
 	/**
 	 * A call with the registers chosen by the rules of the architecture (see arch.js).
 	 */
-	specialCall(target, info, { args, hidden, variadic, result, clobbers }) {
+	specialCall(target, info, { args, hidden, variadic, stack, result, clobbers }) {
 		const changed = clobbers ? Array.from(new Set(clobbers.concat(Array.from(this.system)))) : this.clobbers;
 		const at = offset => ({ op: 'add', x: variable(this.sp), y: { op: 'bitv', bits: this.printer.regs.get(this.sp), value: BigInt(offset) } });
 		const argument = ({ regs, stack }) => {
@@ -490,8 +490,9 @@ export default class Lowering {
 			name: info ? info.name : null,
 			args: args.map(argument),
 			hidden: hidden.map(variable),
-			sp: variadic === null ? null : at(variadic),
-			stack: variadic === null ? null : { count: -1, min: 0 },
+			// the arguments on the stack (see SSA): an exact count, or variable
+			sp: stack ? at(stack.offset) : variadic === null ? null : at(variadic),
+			stack: stack ? { count: stack.count, min: stack.min } : variadic === null ? null : { count: -1, min: 0 },
 			defs: changed.concat(pair ? [ret] : []),
 			rets: result,
 		});

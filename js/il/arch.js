@@ -20,11 +20,13 @@
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
- *   call(info, isSet, il) => { args, hidden, variadic, result, clobbers? } of a call to the function described
+ *   call(info, isSet, il) => { args, hidden, variadic, stack?, result, clobbers? } of a call to the function described
  *                  by info (rizin.il_callee or null), only when the calling convention of rizin is
  *                  not enough: args are { regs: [low, high?] } or { stack: offset from sp }, hidden
  *                  the other registers set for the call, variadic the offset of the variable
- *                  arguments on the stack (or null) and result the registers which can have the
+ *                  arguments on the stack (or null), stack, when present, { offset, count, min } of the
+ *                  arguments stored on the stack before the call (count is -1 when it is variable,
+ *                  then at least min), and result the registers which can have the
  *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
  *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
@@ -173,7 +175,7 @@ const HELPERS = {
 function rulesOf(arch, bits) {
 	switch (arch) {
 		case 'x86':
-			return X86(HELPERS);
+			return X86(HELPERS, bits, rizin.cc_default());
 		case 'arm':
 			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
 		case 'riscv':
@@ -205,7 +207,7 @@ function rulesOf(arch, bits) {
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
 		case 'mips':
-			return MIPS(HELPERS, bits, rizin.config_string('analysis.cc'), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'));
+			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'));
 		case 'tms320':
 			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':

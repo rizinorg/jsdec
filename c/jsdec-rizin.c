@@ -376,6 +376,13 @@ RIZIN_NATIVE(reloc_at) {
 	return JS_NULL;
 }
 
+// name of the default calling convention (analysis.cc, or the one of the architecture), or null.
+RIZIN_NATIVE(cc_default) {
+	RIZIN_CHECK_ARGC(0);
+	const char *cc = rz_analysis_cc_default(core->analysis);
+	return cc ? JS_NewString(ctx, cc) : JS_NULL;
+}
+
 /* ------------------------------------------------------------------------- */
 /* i: file info                                                               */
 /* ------------------------------------------------------------------------- */
@@ -934,6 +941,7 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "flag_offset", js_rizin_flag_offset, 1 },
 	{ "flag_at", js_rizin_flag_at, 1 },
 	{ "reloc_at", js_rizin_reloc_at, 2 },
+	{ "cc_default", js_rizin_cc_default, 0 },
 	{ "file", js_rizin_file, 0 },
 	{ "functions", js_rizin_functions, 0 },
 	{ "function_at", js_rizin_function_at, 1 },

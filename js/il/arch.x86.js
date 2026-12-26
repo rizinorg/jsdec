@@ -8,7 +8,45 @@
 
 const SEGMENTS = ['cs', 'ds', 'es', 'ss'];
 
-export default function x86(h) {
+// 64 bits: the registers of the integer arguments and the stack offset of the next ones,
+// which is after the space where the callee can save the registers (ms)
+const CONVENTIONS = {
+	amd64: { regs: ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9'], stack: 0 },
+	swift: { regs: ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9'], stack: 0 },
+	ms: { regs: ['rcx', 'rdx', 'r8', 'r9'], stack: 32 },
+};
+
+/**
+ * The arguments of a call to a function with a known type, when some of them are on the
+ * stack (otherwise the registers of the calling convention are enough). The floats use
+ * other registers, and the structures can be split or copied: their place stays unknown.
+ */
+function stackCall(convention, info, isSet) {
+	if (!convention || !info || !info.exact || info.args.some(a => !(a.bits > 0 && a.bits <= 64) || /\b(float|double)\b/.test(a.before || ''))) {
+		return null;
+	}
+	const { regs } = convention;
+	const named = info.args.length;
+	const args = regs.slice(0, Math.min(named, regs.length)).map(r => ({ regs: [r] }));
+	const onStack = Math.max(0, named - regs.length);
+	let stack = onStack > 0 ? { offset: convention.stack, count: onStack, min: onStack } : null;
+	if (info.variadic) {
+		// the variable arguments follow the others, in the registers set by the caller
+		while (args.length < regs.length && isSet(regs[args.length])) {
+			args.push({ regs: [regs[args.length]] });
+		}
+		if (args.length === regs.length) {
+			// and then on the stack: the stores before the call
+			stack = { offset: convention.stack, count: -1, min: onStack };
+		}
+	}
+	if (!stack) {
+		return null;
+	}
+	return { args, hidden: [], variadic: null, stack, result: info.ret && info.ret.is_void ? [] : ['rax'] };
+}
+
+export default function x86(h, bits, cc) {
 	const { msb, inv, and, or, xor, ult, slt } = h;
 
 	// x86_il_is_sub_borrow (res, x, y)
@@ -107,5 +145,6 @@ export default function x86(h) {
 		// the real mode (16 bits) uses the segments.
 		variable: (n, bits) => (bits >= 32 && SEGMENTS.includes(n.name) ? h.bitv(0n, 16) : null),
 		set: (e, follow) => flags(e, follow) || shift(e, follow),
+		call: (info, isSet) => (bits === 64 ? stackCall(CONVENTIONS[cc], info, isSet) : null),
 	};
 }
