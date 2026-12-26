@@ -124,7 +124,7 @@ export function hasJump(e) {
 	return e.op === 'jmp' || Object.keys(e).some(k => k !== 'op' && hasJump(e[k]));
 }
 
-function findJump(e) {
+export function findJump(e) {
 	if (!e || typeof e !== 'object') {
 		return null;
 	}
@@ -210,6 +210,9 @@ export default class Lowering {
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
 		this.callees = new Map();
+		// offset of a call => what is known about the function called through a relocated
+		// pointer (i.e. a GOT entry), found after the SSA (see main.js)
+		this.relocCallees = context.relocCallees || new Map();
 		// RegisterUse, only when there is no calling convention
 		this.registers = context.registers || null;
 		// the other registers read by the callers of the function
@@ -395,7 +398,7 @@ export default class Lowering {
 			target = set ? set.x : target;
 		}
 		target = target ? clone(target) : null;
-		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
+		const info = target && target.op === 'bitv' ? this.callee(target.value) : this.relocCallees.get(op.offset) || null;
 		if (this.registers) {
 			this.registerCall(target, info);
 			return;

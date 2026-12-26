@@ -17,7 +17,7 @@
 import Structurer from './structurer.js';
 import ILPrinter, { INDENT, hex, uint } from './printer.js';
 import Fold from './fold.js';
-import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars, directJump } from './lower.js';
+import Lowering, { clone, flatten, findJump, reads, writes, hasJump, isVar, replaceVars, directJump } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateConstants from './loops.js';
@@ -69,6 +69,43 @@ function relocAt(address, bits) {
 	} catch (e) {
 		return null;
 	}
+}
+
+/**
+ * What is known about the functions called through relocated pointers (i.e. the GOT
+ * entries): the target of such a call is a register, whose value is known only after the
+ * SSA. A first decompilation of a copy of the graph finds them: Map offset of the call =>
+ * il_callee of the import.
+ */
+function relocCallees(context, graph, options) {
+	const callees = new Map();
+	const indirect = graph.blocks.some(b => b.ops.some(op => {
+		const jmp = op.call && op.il ? findJump(op.il) : null;
+		return !!jmp && jmp.dst.op !== 'bitv';
+	}));
+	if (!indirect) {
+		return callees;
+	}
+	const probe = new Decompiler(context, clone(graph), Object.assign({}, options, { assembly: false, annotation: false }));
+	const unit = probe.addressUnit;
+	probe.ssa.callTargets().forEach((target, offset) => {
+		if ((target.op !== 'load' && target.op !== 'loadw') || !target.key || target.key.op !== 'bitv') {
+			return;
+		}
+		const bits = target.op === 'load' ? 8 : target.bits;
+		if (!relocAt(target.key.value * unit, bits)) {
+			return;
+		}
+		try {
+			const info = rizin.il_reloc_callee(target.key.value * unit);
+			if (info) {
+				callees.set(offset, info);
+			}
+		} catch (e) {
+			// the callee stays unknown
+		}
+	});
+	return callees;
 }
 
 // true when a function starts at the address (the other symbols can be labels or data).
@@ -1068,7 +1105,8 @@ function decompileFunction(context, options) {
 			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
-		const decompiler = new Decompiler(context, graph, options);
+		const callees = relocCallees(context, graph, options);
+		const decompiler = new Decompiler(callees.size ? Object.assign({}, context, { relocCallees: callees }) : context, graph, options);
 		const code = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
 		if (options.annotation) {
 			printAnnotated(annotate(code, graph.entry, decompiler.printer.params));

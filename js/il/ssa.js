@@ -678,6 +678,31 @@ export default class SSA {
 	}
 
 	/**
+	 * The targets of the calls without a known callee, with the variables replaced by
+	 * their definitions: Map offset of the call => target.
+	 */
+	callTargets() {
+		const resolve = e => {
+			// the definitions are followed only for a few copies
+			for (let i = 0; i < 8 && isVar(e); i++) {
+				const def = this.defs.get(key(e.name, e.ver));
+				if (!def || def.kind !== 'assign') {
+					return e;
+				}
+				e = def.x;
+			}
+			return e;
+		};
+		const targets = new Map();
+		this.blocks.forEach(b => b.stmts.forEach(s => {
+			if (s.kind === 'call' && !s.name && s.target && s.op) {
+				targets.set(s.op.offset, resolve(s.target));
+			}
+		}));
+		return targets;
+	}
+
+	/**
 	 * Returns the register with the result of the call when it is used, otherwise null.
 	 */
 	callResult(stmt) {

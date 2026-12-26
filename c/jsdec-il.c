@@ -684,6 +684,9 @@ static RzCallable *callable_from_types(RzAnalysis *analysis, RzAnalysisFunction 
 /* ------------------------------------------------------------------------- */
 
 static RzAnalysisVar *signature_find_var(RzAnalysisFunction *fcn, const char *name) {
+	if (!fcn) {
+		return NULL;
+	}
 	void **it;
 	rz_pvector_foreach (&fcn->vars, it) {
 		RzAnalysisVar *var = *it;
@@ -864,39 +867,19 @@ RIZIN_NATIVE(il_signature) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Returns { name, nargs, known, exact, variadic, noreturn, args, ret } of the function at
- * the address, or null; nargs is -1 when it is unknown, known is true when the type comes
- * from the types database and exact also when it comes from the debug data (otherwise it is
- * derived from the analysis); args are the ones of js_il_argument and ret is { is_void,
- * is_pointer, bits }, where bits is 0 when the type is unknown.
+ * Builds the object of il_callee from the type of a function; fcn is the analyzed function,
+ * or NULL when only its name is known, and callable is freed.
  */
-RIZIN_NATIVE(il_callee) {
-	RIZIN_CHECK_ARGC(1);
-	ut64 addr = 0;
-	if (!js_to_ut64(ctx, argv[0], &addr)) {
-		return JS_EXCEPTION;
-	}
-	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
-	if (!fcn) {
-		return JS_NULL;
-	}
+static JSValue js_il_callee_object(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn, const char *name, RzCallable *callable, bool has_debug_info, bool exact, bool noreturn) {
 	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	JSValue object = JS_NewObject(ctx);
-	js_set_string(ctx, object, "name", fcn->name);
-	// a type derived from the analysis without arguments says nothing (i.e. imports), so
-	// the count stays unknown.
-	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
-	bool has_debug_info = !!callable;
-	if (!callable) {
-		callable = callable_from_types(core->analysis, fcn);
-	}
-	bool exact = !!callable;
-	if (!callable) {
-		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	if (name) {
+		js_set_string(ctx, object, "name", name);
+	} else {
+		JS_SetPropertyStr(ctx, object, "name", JS_NULL);
 	}
 	int nargs = -1;
 	bool variadic = false;
-	bool noreturn = fcn->is_noreturn;
 	JSValue args = JS_NewArray(ctx);
 	JSValue ret = JS_NewObject(ctx);
 	if (callable) {
@@ -929,6 +912,78 @@ RIZIN_NATIVE(il_callee) {
 	JS_SetPropertyStr(ctx, object, "variadic", JS_NewBool(ctx, variadic));
 	JS_SetPropertyStr(ctx, object, "noreturn", JS_NewBool(ctx, noreturn));
 	return object;
+}
+
+// the object of il_callee of the function at the address, or null.
+static JSValue il_callee_at(JSContext *ctx, RzCore *core, ut64 addr) {
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+	if (!fcn) {
+		return JS_NULL;
+	}
+	// a type derived from the analysis without arguments says nothing (i.e. imports), so
+	// the count stays unknown.
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	bool has_debug_info = !!callable;
+	if (!callable) {
+		callable = callable_from_types(core->analysis, fcn);
+	}
+	bool exact = !!callable;
+	if (!callable) {
+		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	}
+	return js_il_callee_object(ctx, core, fcn, fcn->name, callable, has_debug_info, exact, fcn->is_noreturn);
+}
+
+/**
+ * Returns { name, nargs, known, exact, variadic, noreturn, args, ret } of the function at
+ * the address, or null; nargs is -1 when it is unknown, known is true when the type comes
+ * from the types database and exact also when it comes from the debug data (otherwise it is
+ * derived from the analysis); args are the ones of js_il_argument and ret is { is_void,
+ * is_pointer, bits }, where bits is 0 when the type is unknown.
+ */
+RIZIN_NATIVE(il_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	return il_callee_at(ctx, core, addr);
+}
+
+/**
+ * Returns what il_callee returns for the function whose address the loader writes at the
+ * address (i.e. a GOT entry), from the type of its import, or null when it is unknown; the
+ * name is null, as the function is called through the relocated pointer.
+ */
+RIZIN_NATIVE(il_reloc_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	RzBinReloc *reloc = rz_core_getreloc(core, addr, 1);
+	if (!reloc || reloc->vaddr != addr || reloc->addend) {
+		return JS_NULL;
+	}
+	if (reloc->symbol && !reloc->import) {
+		// a function of the binary (i.e. a global GOT entry of a defined symbol)
+		JSValue object = il_callee_at(ctx, core, rz_bin_object_addr_with_base(rz_bin_cur_object(core->bin), reloc->symbol->vaddr));
+		if (JS_IsObject(object)) {
+			JS_SetPropertyStr(ctx, object, "name", JS_NULL);
+		}
+		return object;
+	}
+	if (!reloc->import || RZ_STR_ISEMPTY(reloc->import->name)) {
+		return JS_NULL;
+	}
+	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	char *name = rz_analysis_function_name_guess(typedb, reloc->import->name);
+	RzCallable *callable = name ? rz_type_func_get(typedb, name) : NULL;
+	free(name);
+	if (!callable) {
+		return JS_NULL;
+	}
+	return js_il_callee_object(ctx, core, NULL, NULL, rz_type_callable_clone(callable), false, true, false);
 }
 
 /**
