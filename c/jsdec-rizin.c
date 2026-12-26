@@ -348,6 +348,34 @@ RIZIN_NATIVE(flag_at) {
 	return JS_NULL;
 }
 
+// name of the reloc flag of the relocation which patches exactly the bits at the address
+// (i.e. a GOT entry), or null; the reloc.target flags name where other relocations point.
+RIZIN_NATIVE(reloc_at) {
+	RIZIN_CHECK_ARGC(2);
+	ut64 addr = 0;
+	ut32 bits = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr) || JS_ToUint32(ctx, &bits, argv[1])) {
+		return JS_EXCEPTION;
+	}
+	if (bits < 8 || bits % 8) {
+		return JS_NULL;
+	}
+	RzBinReloc *reloc = rz_core_getreloc(core, addr, bits / 8);
+	// with an addend, the name of the relocation is not the value (i.e. .text + 0x40)
+	if (!reloc || reloc->vaddr != addr || rz_bin_reloc_size(reloc) != bits || reloc->addend) {
+		return JS_NULL;
+	}
+	const RzList *flags = rz_flag_get_list(core->flags, addr);
+	RzListIter *iter = NULL;
+	RzFlagItem *flag = NULL;
+	rz_list_foreach (flags, iter, flag) {
+		if (flag->space && !strcmp(flag->space->name, RZ_FLAGS_FS_RELOCS) && !strstr(flag->name, "reloc.target.")) {
+			return JS_NewString(ctx, flag->name);
+		}
+	}
+	return JS_NULL;
+}
+
 /* ------------------------------------------------------------------------- */
 /* i: file info                                                               */
 /* ------------------------------------------------------------------------- */
@@ -905,6 +933,7 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "seek", js_rizin_seek, 1 },
 	{ "flag_offset", js_rizin_flag_offset, 1 },
 	{ "flag_at", js_rizin_flag_at, 1 },
+	{ "reloc_at", js_rizin_reloc_at, 2 },
 	{ "file", js_rizin_file, 0 },
 	{ "functions", js_rizin_functions, 0 },
 	{ "function_at", js_rizin_function_at, 1 },

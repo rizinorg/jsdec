@@ -111,6 +111,9 @@ export default class ILPrinter {
 		this.locals = new Map();
 		// names of the arguments of the function
 		this.params = new Set();
+		// (address, bits) => { name, address } of the relocated value read there
+		// (i.e. a GOT entry), with the address in bytes, or null
+		this.reloc = () => null;
 	}
 
 	/**
@@ -421,6 +424,11 @@ export default class ILPrinter {
 				if (e.key && e.key.op === 'addrof' && e.key.size === bits) {
 					// stack variable whose address escapes
 					return primary(tok(K.variable, e.key.name));
+				}
+				const reloc = this.relocOf(e);
+				if (reloc) {
+					// the value written by the loader, i.e. the address of an import
+					return primary(tok(K.variable, reloc.name, reloc.address));
 				}
 				return { s: cat('*(', this.type(uint(bits)), ' *)', this.address(e.key)), p: P.unary };
 			}
@@ -755,6 +763,17 @@ export default class ILPrinter {
 			return this.clean(key.x, P.unary);
 		}
 		return this.wrap(key, P.unary, false);
+	}
+
+	/**
+	 * The relocation of the value read by a load from a constant address (i.e. a
+	 * GOT entry): { name, address } or null.
+	 */
+	relocOf(e) {
+		if (!e || (e.op !== 'load' && e.op !== 'loadw') || !e.key || e.key.op !== 'bitv') {
+			return null;
+		}
+		return this.reloc(e.key.value, e.op === 'load' ? 8 : e.bits);
 	}
 
 	/**

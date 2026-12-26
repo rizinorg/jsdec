@@ -217,6 +217,18 @@ export default class Lowering {
 	}
 
 	/**
+	 * The value returned by the function: a pair of registers is made of its halves, which
+	 * are the registers set by the instructions (see arch.js pair).
+	 */
+	returnValue() {
+		if (!this.returned) {
+			return null;
+		}
+		const pair = this.rules.pair(this.returned);
+		return pair ? { op: 'append', x: variable(pair[1]), y: variable(pair[0]) } : variable(this.returned);
+	}
+
+	/**
 	 * What is known about the function at the address (cached): see il_callee in jsdec-il.c.
 	 */
 	callee(address) {
@@ -277,7 +289,7 @@ export default class Lowering {
 			if (op.call) {
 				this.call(op);
 				if (op.tailCall) {
-					this.term = { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
+					this.term = { kind: 'return', x: this.returnValue(), outputs: this.outputs.map(variable), op };
 				}
 				return;
 			}
@@ -345,7 +357,7 @@ export default class Lowering {
 	jump(block, op, dst) {
 		const x = clone(dst);
 		if (op.ret && x.op !== 'ite') {
-			return { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
+			return { kind: 'return', x: this.returnValue(), outputs: this.outputs.map(variable), op };
 		} else if (x.op === 'bitv') {
 			return { kind: 'tail', target: x, op };
 		} else if (block.cases.length) {

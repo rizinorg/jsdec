@@ -90,6 +90,10 @@ class Annotations {
 			this.add(start, end, 'function_name', { name: text, offset: address.toString() });
 		} else if (kind === K.function) {
 			this.add(start, end, 'function_name', { name: text, offset: this.entry.toString() });
+		} else if (kind === K.variable && address !== undefined) {
+			// a global variable, i.e. a relocated value
+			highlight = 'global_variable';
+			this.add(start, end, 'global_variable', { offset: address.toString() });
 		} else if (kind === K.variable) {
 			// only the variables of rizin can be renamed or retyped.
 			const isArg = this.variables.has(text) ? this.variables.get(text) : this.params.has(text);

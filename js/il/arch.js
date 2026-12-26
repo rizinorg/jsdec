@@ -79,6 +79,7 @@ import H8300 from './arch.h8300.js';
 import PIC from './arch.pic.js';
 import MSP430 from './arch.msp430.js';
 import TMS320 from './arch.tms320.js';
+import MIPS from './arch.mips.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -203,6 +204,8 @@ function rulesOf(arch, bits) {
 			return MSP430(HELPERS);
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
+		case 'mips':
+			return MIPS(HELPERS, bits, rizin.config_string('analysis.cc'), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'));
 		case 'tms320':
 			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':

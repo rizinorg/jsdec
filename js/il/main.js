@@ -61,6 +61,16 @@ function calleeName(address) {
 	}
 }
 
+// { name, address } of the relocation of the bits read at the address (in bytes), or null.
+function relocAt(address, bits) {
+	try {
+		const name = rizin.reloc_at(address, bits);
+		return name ? { name, address } : null;
+	} catch (e) {
+		return null;
+	}
+}
+
 // true when a function starts at the address (the other symbols can be labels or data).
 function isFunction(address) {
 	return !!functionName(address) || /^sym\./.test(calleeName(address) || '');
@@ -499,6 +509,7 @@ class Decompiler {
 		this.addressUnit = BigInt(rules.addressUnit);
 		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
+		this.printer.reloc = (address, bits) => relocAt(address * this.addressUnit, bits);
 		const addresses = new Set(graph.blocks.map(b => b.address));
 		rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
@@ -810,6 +821,11 @@ class Decompiler {
 			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {
 			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16), target.value);
+		}
+		const reloc = this.printer.relocOf(target);
+		if (reloc) {
+			// call through a relocated pointer (i.e. a GOT entry): reloc.name (args)
+			return tok(K.variable, reloc.name, reloc.address);
 		}
 		return cat('(*', this.printer.wrap(target, 14, false), ')');
 	}
