@@ -350,6 +350,9 @@ RIZIN_NATIVE(flag_at) {
 
 // name of the reloc flag of the relocation which patches exactly the bits at the address
 // (i.e. a GOT entry), or null; the reloc.target flags name where other relocations point.
+// When another relocation of the same symbol took the reloc flag first (the ones of the
+// instructions of an object, or another GOT entry), the flag of the entry has the suffix of
+// its address (reloc.foo.8000330), which the name drops: the value is the same symbol.
 RIZIN_NATIVE(reloc_at) {
 	RIZIN_CHECK_ARGC(2);
 	ut64 addr = 0;
@@ -369,9 +372,17 @@ RIZIN_NATIVE(reloc_at) {
 	RzListIter *iter = NULL;
 	RzFlagItem *flag = NULL;
 	rz_list_foreach (flags, iter, flag) {
-		if (flag->space && !strcmp(flag->space->name, RZ_FLAGS_FS_RELOCS) && !strstr(flag->name, "reloc.target.")) {
-			return JS_NewString(ctx, flag->name);
+		if (!flag->space || strcmp(flag->space->name, RZ_FLAGS_FS_RELOCS) || strstr(flag->name, "reloc.target.")) {
+			continue;
 		}
+		char suffix[32];
+		rz_strf(suffix, ".%" PFMT64x, addr);
+		size_t length = strlen(flag->name);
+		size_t suffix_length = strlen(suffix);
+		if (length > suffix_length + strlen("reloc.") && !strcmp(flag->name + length - suffix_length, suffix)) {
+			return JS_NewStringLen(ctx, flag->name, length - suffix_length);
+		}
+		return JS_NewString(ctx, flag->name);
 	}
 	return JS_NULL;
 }

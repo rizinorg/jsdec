@@ -88,7 +88,8 @@ function relocCallees(context, graph, options) {
 	}
 	const probe = new Decompiler(context, clone(graph), Object.assign({}, options, { assembly: false, annotation: false }));
 	const unit = probe.addressUnit;
-	probe.ssa.callTargets().forEach((target, offset) => {
+	probe.ssa.callTargets().forEach((found, offset) => {
+		const target = probe.codeTarget(found);
 		if ((target.op !== 'load' && target.op !== 'loadw') || !target.key || target.key.op !== 'bitv') {
 			return;
 		}
@@ -544,6 +545,7 @@ class Decompiler {
 		this.context = context;
 		// bytes of each data address (see arch.js)
 		this.addressUnit = BigInt(rules.addressUnit);
+		this.codeTarget = e => rules.codeTarget(e);
 		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
 		this.printer.reloc = (address, bits) => relocAt(address * this.addressUnit, bits);
@@ -648,6 +650,9 @@ class Decompiler {
 	 * removed with the dead code).
 	 */
 	setEntryValues(entry) {
+		if (typeof entry === 'function') {
+			entry = entry(BigInt(this.graph.entry));
+		}
 		const block = this.blocks.get(this.graph.entry);
 		const isUsed = e => !e.status || Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(e.status)));
 		// in a loop the values would be set again
@@ -853,7 +858,8 @@ class Decompiler {
 		return cat(marks, this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x })));
 	}
 
-	callName(target) {
+	callName(found) {
+		const target = this.codeTarget(found);
 		if (!target) {
 			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {

@@ -38,6 +38,8 @@
  *   inlineCall(target, address) => the effect of the called function, which replaces the call at
  *                                  the address, or null
  *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   codeTarget(e) => the address where a call or a jump to the expression e goes, when it is
+ *                    not e itself (i.e. without the ISA bit of microMIPS, which the jump clears)
  *   harvard => true when the data memory is not the memory of the code (i.e. the one of the
  *              binary): the loads of constant addresses are never read from the binary
  *   analysisJumps => true when the direct jumps and calls go to the target found by the
@@ -53,7 +55,8 @@
  *                register of the context (when the rules rewrite its values)
  *   entry => { status, values: [{ name, x }] } the values of these registers at the start
  *            of a function, used when it reads the whole register (status) or always, when
- *            there is no status; or a list of them
+ *            there is no status; or a list of them; or a function of the address of the
+ *            function (a BigInt) which returns them
  *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
  *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
  *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
@@ -207,7 +210,7 @@ function rulesOf(arch, bits) {
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
 		case 'mips':
-			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'));
+			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')));
 		case 'tms320':
 			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
 		case 'sh':
@@ -387,6 +390,11 @@ export default class ArchRules {
 
 	isCallData(il) {
 		return !!il && !!this.rules.isCallData && this.rules.isCallData(il);
+	}
+
+	// the address where a call or a jump to the expression goes (see codeTarget above).
+	codeTarget(e) {
+		return e && this.rules.codeTarget ? this.rules.codeTarget(e) : e;
 	}
 
 	get stackBias() {

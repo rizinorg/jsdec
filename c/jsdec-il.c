@@ -1014,8 +1014,42 @@ static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 }
 
 /**
+ * True when the memory is a local entry of a MIPS GOT: by the ABI, the local entries have no
+ * relocation and hold what the linker wrote (i.e. the pages of the data), which is only
+ * rebased with the image, while rizin gives each global entry a R_MIPS_GLOB_DAT. The GOT is
+ * the .got section, or the one that rizin defines for an object (the map mips.got, see
+ * librz/bin/format/elf/elf_mips_got.c). Other architectures are left out: an entry without
+ * a relocation in rizin can have one that rizin does not support.
+ */
+static bool il_is_got_constant(RzCore *core, ut64 addr, ut64 size) {
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	const RzBinInfo *info = obj ? rz_bin_object_get_info(obj) : NULL;
+	if (!info || !info->arch || strcmp(info->arch, "mips") || addr > UT64_MAX - (size - 1)) {
+		return false;
+	}
+	ut64 start = 0;
+	ut64 length = 0;
+	RzBinSection *section = rz_bin_get_section_at(obj, addr, true);
+	RzBinMap *map = NULL;
+	if (section && !section->is_segment && section->name && !strcmp(section->name, ".got")) {
+		start = section->vaddr;
+		length = section->vsize;
+	} else if ((map = rz_bin_object_get_map_at(obj, addr, true)) && map->name && !strcmp(map->name, "mips.got")) {
+		start = map->vaddr;
+		length = map->vsize;
+	} else {
+		return false;
+	}
+	if (addr < start || length < size || addr - start > length - size) {
+		return false;
+	}
+	return !rz_core_getreloc(core, addr, size);
+}
+
+/**
  * Returns the value (BigInt) at the address when its memory is mapped and not
- * writable (i.e. literal pools, constant data), otherwise null; size is in bytes.
+ * writable (i.e. literal pools, constant data) or is a local entry of a MIPS GOT,
+ * otherwise null; size is in bytes.
  */
 RIZIN_NATIVE(il_read_constant) {
 	RIZIN_CHECK_ARGC(2);
@@ -1026,7 +1060,7 @@ RIZIN_NATIVE(il_read_constant) {
 	} else if (size != 1 && size != 2 && size != 4 && size != 8) {
 		return JS_NULL;
 	}
-	if (!il_is_constant_memory(core, addr, size)) {
+	if (!il_is_constant_memory(core, addr, size) && !il_is_got_constant(core, addr, size)) {
 		return JS_NULL;
 	}
 	ut8 buffer[8] = { 0 };
