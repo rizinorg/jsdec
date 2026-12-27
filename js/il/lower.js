@@ -424,6 +424,24 @@ export default class Lowering {
 			rets: this.ret && !(info && info.exact && info.ret && info.ret.is_void) ? [this.ret] : [],
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
+		this.splitResult(this.ret);
+	}
+
+	/**
+	 * After a call, the halves of the register of the result, when the instructions use
+	 * only its halves (see arch.js pair: i.e. rl4 and rh4 of r4 of the C166).
+	 */
+	splitResult(ret) {
+		const pair = ret ? this.rules.pair(ret) : null;
+		if (!pair || pair.includes(ret)) {
+			return;
+		}
+		const bits = this.printer.regs.get(pair[0]);
+		const fill = { op: 'b0' };
+		const high = { op: 'shiftr', fill, x: variable(ret), y: { op: 'bitv', bits: 32, value: BigInt(bits) } };
+		this.push({ kind: 'assign', name: pair[0], x: { op: 'cast', bits, fill, x: variable(ret) }, bits });
+		this.push({ kind: 'assign', name: pair[1], x: { op: 'cast', bits, fill, x: high }, bits });
+		pair.forEach(name => this.defined.delete(name));
 	}
 
 	/**

@@ -106,6 +106,16 @@ function visit(e, fn) {
 	Object.keys(e).forEach(k => k !== 'op' && visit(e[k], fn));
 }
 
+// true when the expression reads only the arguments of the function (the variables of the
+// signature, which are never set: a register keeps its name in all its versions) and no memory.
+function isEntryOnly(e) {
+	let entry = true;
+	visit(e, v => {
+		entry = entry && v.ver === 0 && v.kind === 'local';
+	});
+	return entry && loads(e).length === 0;
+}
+
 // replaces the uses of name#ver with a copy of value.
 function substitute(e, name, ver, value) {
 	if (!e || typeof e !== 'object') {
@@ -1276,6 +1286,10 @@ export default class SSA {
 	safeAcross(from, i, to, j, e) {
 		if (!this.reachable.has(to)) {
 			return false;
+		}
+		if (isEntryOnly(e)) {
+			// the arguments never change (i.e. one used in a loop)
+			return true;
 		}
 		const region = this.between(from, to);
 		if (!region) {

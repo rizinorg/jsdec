@@ -85,6 +85,7 @@ import PIC from './arch.pic.js';
 import MSP430 from './arch.msp430.js';
 import TMS320 from './arch.tms320.js';
 import MIPS from './arch.mips.js';
+import C166 from './arch.c166.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -213,6 +214,8 @@ function rulesOf(arch, bits) {
 			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')));
 		case 'tms320':
 			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
+		case 'c166':
+			return C166(HELPERS);
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:

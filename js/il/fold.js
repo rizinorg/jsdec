@@ -323,6 +323,31 @@ function distribute(n) {
 	return pure({ op: 'ite', cond, x: t, y: f });
 }
 
+const BITWISE = new Set(['logand', 'logor', 'logxor']);
+
+/**
+ * A half of a bitwise operation of a register pair with a constant, which changes each
+ * half by itself (i.e. bset r4.0 of the C166, whose instructions use rl4 and rh4):
+ * (k)(APPEND(high, low) op c) => low op (k)c and
+ * (k)((APPEND(high, low) op c) >> width(low)) => high op (k)(c >> width(low)),
+ * when k is the width of the half. Returns null otherwise.
+ */
+function halfOfPair(bits, x) {
+	const isShifted = x.op === 'shiftr' && isConst(x.y) && (!x.fill || x.fill.op === 'b0');
+	const e = isShifted ? x.x : x;
+	if (!e || !BITWISE.has(e.op)) {
+		return null;
+	}
+	const [pair, c] = e.x.op === 'append' && isConst(e.y) ? [e.x, e.y] : e.y.op === 'append' && isConst(e.x) ? [e.y, e.x] : [null, null];
+	const low = pair ? deepWidth(pair.y) : 0;
+	const high = pair ? deepWidth(pair.x) : 0;
+	if (!pair || (isShifted ? high !== bits || x.y.value !== BigInt(low) : low !== bits)) {
+		return null;
+	}
+	const value = isShifted ? c.value >> BigInt(low) : c.value;
+	return pure({ op: e.op, x: isShifted ? pair.x : pair.y, y: bitv(value & mask(bits), bits) });
+}
+
 // x when the two values are its high and its low part: (uint8_t)(x >> 8), (uint8_t)x
 function joinHalves(high, low) {
 	const isCut = e => e.op === 'cast' && !!e.x && deepWidth(e.x) === 2 * e.bits;
@@ -351,6 +376,11 @@ function shift(n) {
 	const ones = n.fill.op === 'b1';
 	if (y.value >= BigInt(bits)) {
 		return bitv(ones ? mask(bits) : 0n, bits);
+	}
+	const possible = !ones && n.op === 'shiftr' ? possibleBits(x) : null;
+	if (possible !== null && possible >> y.value === 0n) {
+		// all the bits which can be set are shifted out (i.e. (uint16_t)rl7 >> 8)
+		return bitv(0n, bits);
 	} else if (!isConst(x)) {
 		return n;
 	}
@@ -392,9 +422,33 @@ function possibleBits(e) {
 		case 'mod':
 			// not larger than the dividend (the division by zero is undefined in C)
 			return mask(inner(e.x).toString(2).length);
+		case 'add': {
+			// not larger than the sum of the largest values, when it does not overflow
+			const sum = inner(e.x) + inner(e.y);
+			return sum <= all ? mask(sum.toString(2).length) : all;
+		}
 		default:
 			return all;
 	}
+}
+
+/**
+ * x as base + k, with k constant, when x is an addition (or its zero extension, when the
+ * addition does not overflow): { base, k }, otherwise null.
+ */
+function offsetOf(x) {
+	if (x.op === 'add' && isConst(x.y)) {
+		return { base: x.x, k: x.y.value };
+	}
+	if (!isZeroExtension(x) || x.x.op !== 'add' || !isConst(x.x.y)) {
+		return null;
+	}
+	const inner = deepWidth(x.x);
+	const max = possibleBits(x.x.x);
+	if (!inner || max === null || max + x.x.y.value > mask(inner)) {
+		return null;
+	}
+	return { base: pure({ op: 'cast', bits: x.bits, fill: { op: 'b0' }, x: x.x.x }), k: x.x.y.value };
 }
 
 /**
@@ -511,6 +565,11 @@ function maskValue(n) {
 	if (isZeroExtension(x)) {
 		const bits = deepWidth(x.x);
 		return pure({ op: 'cast', bits: x.bits, fill: { op: 'b0' }, x: pure({ op: 'logand', x: x.x, y: bitv(y.value, bits) }) });
+	}
+	const low = x.op === 'append' ? deepWidth(x.y) : 0;
+	if (low && y.value <= mask(low)) {
+		// APPEND(high, low) & c => (k)low & c, when c has only bits of the low part
+		return pure({ op: 'logand', x: pure({ op: 'cast', bits: y.bits, fill: { op: 'b0' }, x: x.y }), y });
 	}
 	const bits = possibleBits(x);
 	if (bits !== null && (bits & ~y.value) === 0n) {
@@ -841,6 +900,15 @@ function pure(e) {
 			return masked;
 		}
 	}
+	if (n.op === 'logor' && isConst(y) && x) {
+		// (a + k) | c => a + (k + c), when a + k sets none of the bits of c
+		// (i.e. the page or the segment of an address and the offset in it)
+		const sum = offsetOf(x);
+		const bits = possibleBits(x);
+		if (sum && bits !== null && (bits & y.value) === 0n && sum.k + y.value <= mask(y.bits)) {
+			return pure({ op: 'add', x: sum.base, y: bitv(sum.k + y.value, y.bits) });
+		}
+	}
 	if (n.op === 'cast') {
 		const narrowed = narrow(n);
 		if (narrowed) {
@@ -1045,6 +1113,12 @@ function pure(e) {
 			if (x && x.op === 'shiftr' && x.x.op === 'append' && isConst(x.y) && x.y.value === BigInt(deepWidth(x.x.y) || -1) && n.bits <= (deepWidth(x.x.x) || 0)) {
 				// (k)(APPEND(high, low) >> width(low)) => (k)high (i.e. the halves of a register pair)
 				return pure({ op: 'cast', bits: n.bits, fill: n.fill, x: x.x.x });
+			}
+			if (x) {
+				const half = halfOfPair(n.bits, x);
+				if (half) {
+					return half;
+				}
 			}
 			if (!isConst(x) || !isBool(n.fill)) {
 				return n;
