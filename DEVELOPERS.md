@@ -22,6 +22,9 @@ js/il/arch.<x>.js    rules of one architecture
 js/il/*.js           the passes (see below)
 doc/mlil.md          format of the medium level IL of pddj (and mlil.schema.json)
 tools/mlil_check.py  checks an output of pddj
+scripts/mlil.py      prints the pddj of a function as a listing (or JSON), importable
+skills/              skills for AI agents: jsdec-il-arch (add or fix an architecture),
+                     jsdec-usage (use jsdec and pddj)
 js/old/              the old decompiler
 ```
 
