@@ -262,7 +262,8 @@ lines. Each node has `type`:
 * The `stmts` of a `block` are its statements (as in `blocks`) plus its terminator when
   `pdd` prints it as a statement (`return`, `tail`, `goto` and `switch`, which has also
   its `cases`: `{ value, block, address }`). A block which prints nothing has no node.
-* An `else` with a single `if` is printed by `pdd` as `else if`.
+* An `else` with a single `if` is printed by `pdd` as `else if`, or as `else { if ... }`
+  when that `if` starts at a label; a loop with an empty `body` as `while (text);`.
 * A block can be in more than one place (i.e. a short return is copied in place of a
   goto).
 
