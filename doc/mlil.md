@@ -17,7 +17,7 @@ format (`{ lines, errors, log }`).
 ## Options
 
 ```
-jsdec.json.ssa   | if true, pddj returns the IL in SSA form (versions and phis).
+jsdec.il.ssa.json | if true, pddj returns the IL in SSA form (versions and phis).
 ```
 
 ## Numbers
@@ -34,7 +34,7 @@ JSON numbers cannot hold 64 bits values, so:
 {
   "format": "jsdec-mlil",
   "version": 1,
-  "ssa": false,                  same value of jsdec.json.ssa
+  "ssa": false,                  same value of jsdec.il.ssa.json
   "arch": "x86",                 asm.arch
   "bits": 64,                    asm.bits
   "endian": "little",            "little" or "big"
@@ -223,7 +223,7 @@ A constant is a `bitv` with more fields:
 
 ## SSA form
 
-With `e jsdec.json.ssa=true`:
+With `e jsdec.il.ssa.json=true`:
 
 * every `var` which is read has `ver` (except in the RzIL of an `effect`, see `uses`): 0 is
   the value at the start of the function, the others are defined once, by a statement or

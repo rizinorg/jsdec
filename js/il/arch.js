@@ -211,9 +211,9 @@ function rulesOf(arch, bits) {
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
 		case 'mips':
-			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')));
+			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')), rizin.config_bool('jsdec.il.mips.t9.entry'));
 		case 'tms320':
-			return TMS320(HELPERS, rizin.config_string('asm.cpu'));
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'));
 		case 'c166':
 			return C166(HELPERS);
 		case 'sh':

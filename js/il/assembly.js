@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 /*
- * Side by side view of the assembly and of the pseudo code (pdda, jsdec.asm).
+ * Side by side view of the assembly and of the pseudo code (pdda).
  *
  * The lines of code contain marks, which are tokens without text that tell the
  * instructions they come from; layout() moves them to the left column.

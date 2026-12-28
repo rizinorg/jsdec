@@ -160,8 +160,6 @@ function resolveJump(il) {
 	return { op: 'seq', list: list.slice(0, index).concat([Object.assign({}, jmp, { dst })]) };
 }
 
-// max statements of a return block which is copied in place of a goto
-const MAX_DUPLICATE = 2;
 
 // control flow of a block without successors
 const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, negated: false, pure: false, switchGuard: null };
@@ -1001,12 +999,17 @@ class Decompiler {
 		return [lines.length ? label : cat(label, ' ;')].concat(lines);
 	}
 
+	// max statements of a return block which is copied in place of a goto (jsdec.il.copy.return)
+	get copyReturn() {
+		return rizin.config_int('jsdec.il.copy.return');
+	}
+
 	flow() {
 		const flow = [];
 		this.blocks.forEach(b => {
 			if (!b.conditional || b.pure) {
 				const terminates = !!b.term && (['return', 'tail', 'goto'].includes(b.term.kind) || (b.term.kind === 'switch' && !b.term.guard));
-				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= MAX_DUPLICATE;
+				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= this.copyReturn;
 				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates, duplicate, empty: !b.stmts.length && !b.term });
 				return;
 			}
@@ -1026,7 +1029,7 @@ class Decompiler {
 	structure() {
 		if (!this.structured) {
 			const unreached = this.unreached();
-			const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels);
+			const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels, Math.max(1, rizin.config_int('jsdec.il.max.cluster')));
 			collect(ast, this.labels);
 			this.structured = { ast, unreached };
 		}
@@ -1140,7 +1143,7 @@ export function supports(args) {
 
 // parses the arguments; returns { assembly, all, color, annotation } or null when there is an unsupported one.
 function parse(args) {
-	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0, annotation: false, json: false, codeline: false };
+	const options = { assembly: false, all: false, color: rizin.config_int('scr.color') > 0, annotation: false, json: false, codeline: false };
 	const used = args.filter(x => x !== '');
 	const unknown = used.filter(x => !OPTIONS[x]);
 	used.forEach(x => {
@@ -1207,7 +1210,7 @@ function decompileFunction(context, options) {
 		const callees = relocCallees(context, graph, options);
 		const decompiler = new Decompiler(callees.size ? Object.assign({}, context, { relocCallees: callees }) : context, graph, options);
 		if (options.json) {
-			printJSON(new MLIL(decompiler, { ssa: rizin.config_bool('jsdec.json.ssa') }).build());
+			printJSON(new MLIL(decompiler, { ssa: rizin.config_bool('jsdec.il.ssa.json') }).build());
 			return;
 		}
 		const code = [cat(comment('/* jsdec pseudo code output (RzIL) */'))].concat(decompiler.decompile());
@@ -1237,8 +1240,9 @@ function run(args, context) {
 		return;
 	}
 	const constants = new Map();
+	// the loads of constant memory are its values, unless the data memory is not the binary.
 	const harvard = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')).harvard;
-	Fold.setMemory(harvard ? null : (address, bits) => {
+	Fold.setMemory(harvard || !rizin.config_bool('jsdec.il.read.constants') ? null : (address, bits) => {
 		const key = address.toString() + ':' + bits;
 		if (!constants.has(key)) {
 			constants.set(key, rizin.il_read_constant(address, bits / 8));

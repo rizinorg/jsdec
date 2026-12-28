@@ -25,6 +25,9 @@
  * The C compiler runs in control mode (st2_55.ARMS = 1), where some modifiers of the
  * indirect addressing are *ARn(short(#k)): ARMS is assumed to be set at the start of the
  * functions.
+ * These modes are the ones of the C compiler only when jsdec.il.tms320.compiler.mode is
+ * true: when false (i.e. code written in assembly), the direct addressing keeps the check
+ * of CPL, and SXM and ARMS are unknown at the start of the functions.
  * The calling convention of the TI compiler cannot be described by the ones of rizin:
  * the pointers are in xar0-xar4, the 16 bits values in t0, t1, then ar0-ar4 (the ones of
  * the pointers come first), the 32 bits ones in ac0-ac2; the result is in t0, ac0 when it
@@ -44,7 +47,7 @@ const C54X_CPL = 0x4000n;
 const C54X_ACCUMULATOR_BITS = 40;
 const C54X_ACCUMULATORS = ['a', 'b'];
 
-function c54x(h) {
+function c54x(h, compiler) {
 	const status = statusBits(h, 'st0', C54X_FLAGS, 16);
 	const modes = statusBits(h, 'st1', C54X_MODES, 16);
 
@@ -90,9 +93,9 @@ function c54x(h) {
 
 	return {
 		registers: status.registers.concat(modes.registers, C54X_ACCUMULATORS.map(name => ({ name, bits: 64 }))),
-		entry: [status.entry, modes.entry, { values: [{ name: 'sxm', x: { op: 'b1' } }] }],
+		entry: compiler ? [status.entry, modes.entry, { values: [{ name: 'sxm', x: { op: 'b1' } }] }] : [status.entry, modes.entry],
 		system: name => C54X_SYSTEM.has(name),
-		effect: il => modes.effect(status.effect(widen(compilerMode(il)))),
+		effect: il => modes.effect(status.effect(widen(compiler ? compilerMode(il) : il))),
 		memory: { unit: 2, bits: 16 },
 	};
 }
@@ -139,7 +142,7 @@ function widener(h, from, to, signed) {
 	return widen;
 }
 
-function c55x(h) {
+function c55x(h, compiler) {
 	const status = statusBits(h, 'st0_55', C55X_FLAGS, 16);
 	const modes = statusBits(h, 'st2_55', C55X_MODES, 16);
 	const accumulators = widener(h, 40, 64, true);
@@ -228,7 +231,7 @@ function c55x(h) {
 
 	return {
 		registers: status.registers.concat(modes.registers, C55X_ACCUMULATORS.map(name => ({ name, bits: 64 })), C55X_POINTERS.map(name => ({ name, bits: 32 }))),
-		entry: [status.entry, modes.entry, { values: [{ name: 'arms', x: { op: 'b1' } }] }],
+		entry: compiler ? [status.entry, modes.entry, { values: [{ name: 'arms', x: { op: 'b1' } }] }] : [status.entry, modes.entry],
 		system: name => C55X_SYSTEM.has(name),
 		effect: il => modes.effect(status.effect(pointers(accumulators(il)))),
 		memory: { unit: 2, bits: 32 },
@@ -239,12 +242,16 @@ function c55x(h) {
 	};
 }
 
-export default function tms320(h, cpu) {
+/**
+ * @param {string} cpu - asm.cpu
+ * @param {boolean} compiler - jsdec.il.tms320.compiler.mode: the modes of the C compiler are set
+ */
+export default function tms320(h, cpu, compiler) {
 	switch (cpu) {
 		case 'c54x':
-			return c54x(h);
+			return c54x(h, compiler);
 		case 'c55x':
-			return c55x(h);
+			return c55x(h, compiler);
 		default:
 			return {};
 	}

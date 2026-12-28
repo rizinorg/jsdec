@@ -214,7 +214,7 @@ RIZIN_NATIVE(graph) {
  * Registers the jsdec options, including `jsdec.il` (RzIL decompiler).
  */
 static void jsdec_config_register(RzConfig *cfg) {
-	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly.", false);
+	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly (old decompiler only, the RzIL one uses pdda).", false);
 	rz_config_add_bool(cfg, "jsdec.blocks", "if true, shows only scopes blocks.", false);
 	rz_config_add_bool(cfg, "jsdec.casts", "if false, hides all casts in the pseudo code.", false);
 	rz_config_add_bool(cfg, "jsdec.debug", "do not catch exceptions in jsdec.", false);
@@ -222,8 +222,13 @@ static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.paddr", "if true, all xrefs uses physical addresses compare.", false);
 	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
 	rz_config_add_bool(cfg, "jsdec.il", "if true, decompiles via RzIL when the architecture supports it.", true);
-	rz_config_add_bool(cfg, "jsdec.json.ssa", "if true, pddj returns the IL in SSA form (versions and phis).", false);
+	rz_config_add_bool(cfg, "jsdec.il.ssa.json", "if true, pddj returns the IL in SSA form (versions and phis).", false);
 	rz_config_add_bool(cfg, "jsdec.il.sh.fixed.bank", "SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.", true);
+	rz_config_add_bool(cfg, "jsdec.il.read.constants", "if true, the loads from read-only memory (and the MIPS GOT) are replaced by their values.", true);
+	rz_config_add_bool(cfg, "jsdec.il.mips.t9.entry", "MIPS: if true, t9 holds the address of the function at its start (PIC ABI).", true);
+	rz_config_add_integer(cfg, "jsdec.il.copy.return", "max statements of a return block which is copied in place of a goto (0: only the empty ones).", 2);
+	rz_config_add_integer(cfg, "jsdec.il.max.cluster", "max conditional blocks merged into one && / || condition (1: none).", 10);
+	rz_config_add_bool(cfg, "jsdec.il.tms320.compiler.mode", "TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS).", true);
 }
 
 /**

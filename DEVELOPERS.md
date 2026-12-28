@@ -67,7 +67,7 @@ constructor in `js/il/main.js`):
 | `stack.js` | the stack slots which become variables (`var_10h`, `arg_8h`) |
 | `structurer.js` | converts the control flow graph into an AST (`if`, `while`, `goto`, ...) |
 | `printer.js` | converts the statements into C-like code, as tokens |
-| `assembly.js` | the assembly next to the code (`pdda`, `jsdec.asm`) |
+| `assembly.js` | the assembly next to the code (`pdda`) |
 | `annotation.js` | the annotated code (`pddA`, used by cutter) and the offsets of a line (`pddc`) |
 | `mlil.js` | the medium level IL in JSON (`pddj`, see doc/mlil.md) |
 

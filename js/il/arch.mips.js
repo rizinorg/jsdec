@@ -27,6 +27,8 @@
  * A function may instead keep gp in another register (i.e. s0 with clang), which it computes
  * from t9: at the start of a function, which is called through t9 by the ABI, t9 is the
  * address of the function (with the ISA bit of microMIPS), so that register is gp too.
+ * Code which is not position independent may call a function without t9: then
+ * jsdec.il.mips.t9.entry is false, and t9 is unknown at the start of the functions.
  *
  * In microMIPS the bit 0 of a code address in a register is the ISA bit (the return
  * addresses and the function pointers have it set), which a jump to a register clears (x & ~1
@@ -59,7 +61,7 @@ function isaTarget(e, bits) {
 	return e.op === 'logand' && isMask(e.y) && e.x.op !== 'bitv' ? e.x : e;
 }
 
-export default function mips(h, bits, cc, bigEndian, gp, isMicro) {
+export default function mips(h, bits, cc, bigEndian, gp, isMicro, t9Entry) {
 	// the registers of the arguments, the stack offset of the slot after them and the size of a slot
 	const conventions = {
 		o32: { regs: ['a0', 'a1', 'a2', 'a3'], stack: 16, slot: 4 },
@@ -173,7 +175,9 @@ export default function mips(h, bits, cc, bigEndian, gp, isMicro) {
 	if (isMicro) {
 		rules.codeTarget = e => isaTarget(e, bits);
 	}
-	// the address of the function in t9 at its start (see above)
-	rules.entry = address => ({ values: [{ name: 't9', x: h.bitv(isMicro ? address | 1n : address, bits), bits }] });
+	if (t9Entry) {
+		// the address of the function in t9 at its start (see above)
+		rules.entry = address => ({ values: [{ name: 't9', x: h.bitv(isMicro ? address | 1n : address, bits), bits }] });
+	}
 	return rules;
 }

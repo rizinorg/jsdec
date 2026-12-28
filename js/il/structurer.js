@@ -25,7 +25,8 @@
 import { K, cat, tok, join } from './tokens.js';
 
 const EXIT = '__exit__';
-const MAX_CLUSTER = 10; // max conditional blocks merged into one expression
+// default of the max conditional blocks merged into one expression (jsdec.il.max.cluster)
+const MAX_CLUSTER = 10;
 const TRUE = { type: 'true' };
 const FALSE = { type: 'false' };
 
@@ -308,8 +309,9 @@ function implicantsToExpr(imps, vars) {
  * targets: optional set of block addresses which are the destination of a jump
  * from outside of the graph (i.e. switch cases); they are never merged into the
  * condition of another block, where they cannot have a label.
+ * maxCluster: the max conditional blocks merged into one expression (1: none).
  */
-function buildAst(flowGraph, entry, targets = new Set()) {
+function buildAst(flowGraph, entry, targets = new Set(), maxCluster = MAX_CLUSTER) {
     const cfg = buildCfg(flowGraph, entry);
     const { info } = cfg;
     const { loops, innermost, ipdom, rpo } = analyse(cfg);
@@ -337,7 +339,7 @@ function buildAst(flowGraph, entry, targets = new Set()) {
             snaps.push({ nodes: [...nodes], exits });
         };
         snap();
-        while (nodes.length < MAX_CLUSTER) {
+        while (nodes.length < maxCluster) {
             let added = null;
             search:
             for (const m of nodes) {

@@ -98,12 +98,16 @@ code printed by `pdd`. The format is documented in [doc/mlil.md](doc/mlil.md).
 You can use these in your `.rizinrc` file.
 
 ```
-jsdec.il                | if true, decompiles via RzIL when the architecture supports it.
-jsdec.asm               | if true, shows pseudo next to the assembly.
-jsdec.il.sh.fixed.bank  | SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.
-jsdec.debug             | if true, shows the exception when jsdec crashes.
-jsdec.json.ssa          | if true, pddj returns the IL in SSA form (versions and phis).
-e scr.color             | enables syntax colors.
+jsdec.il                       | if true, decompiles via RzIL when the architecture supports it.
+jsdec.il.copy.return           | max statements of a return block which is copied in place of a goto (0: only the empty ones).
+jsdec.il.max.cluster           | max conditional blocks merged into one && / || condition (1: none).
+jsdec.il.read.constants        | if true, the loads from read-only memory (and the MIPS GOT) are replaced by their values.
+jsdec.il.mips.t9.entry         | MIPS: if true, t9 holds the address of the function at its start (PIC ABI).
+jsdec.il.sh.fixed.bank         | SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.
+jsdec.il.tms320.compiler.mode  | TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS).
+jsdec.debug                    | if true, shows the exception when jsdec crashes.
+jsdec.il.ssa.json              | if true, pddj returns the IL in SSA form (versions and phis).
+e scr.color                    | enables syntax colors.
 ```
 
 # Supported Arch

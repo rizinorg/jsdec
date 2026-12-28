@@ -8,7 +8,7 @@ Checks the output of pddj (the medium level IL, see doc/mlil.md):
 - it validates against doc/mlil.schema.json (when the jsonschema module is installed);
 - every op is a RzIL op or one of the ops listed in doc/mlil.md;
 - the ids of the variables and of the blocks exist;
-- in SSA form (jsdec.json.ssa), every version which is read is defined exactly once.
+- in SSA form (jsdec.il.ssa.json), every version which is read is defined exactly once.
 
 Usage: mlil_check.py [--schema] file.json [file.json ...]
        --schema fails when the jsonschema module is not installed.
