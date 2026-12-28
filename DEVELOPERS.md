@@ -155,6 +155,13 @@ generic and must never check `asm.arch`.
   functions, braces on every `if`; run `./eslint-check.sh`.
 * **License**: the new files in `js/il` and `c/jsdec-il.c` are `LGPL-3.0-only`, with an
   SPDX header.
+* **Assumptions are options**: code which assumes something which is known only at runtime
+  (i.e. the register bank of SuperH, the modes of the TMS320 compiler) or which only
+  changes how the code looks (i.e. how many conditions are merged) is controlled by an
+  option named `jsdec.il.<name>` (`jsdec.il.<arch>.<name>` for one architecture), whose
+  default keeps the current output. Register it in `jsdec_config_register()` of
+  `c/jsdec-rizin.c` and list it in the settings of the README; an architecture receives
+  its value from `arch.js` as an argument (i.e. `jsdec.il.sh.fixed.bank`).
 * **New natives** go in `c/jsdec-il.c` with a comment which describes the returned object,
   and are added to `rizin_natives` in `c/jsdec-rizin.c`. Format the C files with
   `clang-format --assume-filename=x.cpp -i c/*.c`.

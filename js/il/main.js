@@ -1141,7 +1141,7 @@ export function supports(args) {
 	return args.every(x => x === '' || !!OPTIONS[x]);
 }
 
-// parses the arguments; returns { assembly, all, color, annotation } or null when there is an unsupported one.
+// parses the arguments; returns { assembly, all, color, annotation, json, codeline } or null when there is an unsupported one.
 function parse(args) {
 	const options = { assembly: false, all: false, color: rizin.config_int('scr.color') > 0, annotation: false, json: false, codeline: false };
 	const used = args.filter(x => x !== '');
