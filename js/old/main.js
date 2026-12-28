@@ -19,8 +19,24 @@ Shared.argdb = null;
 Shared.xrefs = null;
 Shared.warning = Warning;
 
+/**
+ * pddc: each line printed by pdd becomes a comment of the instruction it comes from, as
+ * <function>:<line>:<code>; the lines without code (empty, braces, comments, macros) are
+ * not added.
+ */
+function add_code_lines(name, lines) {
+	lines.forEach(function(line, i) {
+		var text = line.str.trim();
+		if (line.offset === undefined || /^[{}\s]*$/.test(text) || /^\/\*.*\*\/$/.test(text) || text.startsWith('#')) {
+			return;
+		}
+		rizin.append_comment(line.offset, name + ':' + (i + 1) + ':' + text);
+	});
+}
+
 function decompile_offset(architecture, fcnname) {
 	var data = new rzutil.data();
+	Shared.fcnname = data.graph ? data.graph.name : null;
 	Shared.argdb = data.signatures;
 	// af seems to break renaming.
 	/* asm.pseudo breaks things.. */
@@ -101,6 +117,10 @@ export default function libdec_oldmain() {
 
 	if (!Shared.printer) {
 		Shared.printer = new Printer();
+	}
+	if (lines && Shared.evars && Shared.evars.extra.ascodeline) {
+		add_code_lines(Shared.fcnname, lines);
+		lines = null;
 	}
 	Shared.printer.flushOutput(lines, errors, log);
 }

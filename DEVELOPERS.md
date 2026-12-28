@@ -20,6 +20,8 @@ js/il/main.js        entry point of the RzIL decompiler and the Decompiler class
 js/il/arch.js        generic part of the architecture rules
 js/il/arch.<x>.js    rules of one architecture
 js/il/*.js           the passes (see below)
+doc/mlil.md          format of the medium level IL of pddj (and mlil.schema.json)
+tools/mlil_check.py  checks an output of pddj
 js/old/              the old decompiler
 ```
 
@@ -66,7 +68,8 @@ constructor in `js/il/main.js`):
 | `structurer.js` | converts the control flow graph into an AST (`if`, `while`, `goto`, ...) |
 | `printer.js` | converts the statements into C-like code, as tokens |
 | `assembly.js` | the assembly next to the code (`pdda`, `jsdec.asm`) |
-| `annotation.js` | the annotated code (`pddA`, used by cutter) |
+| `annotation.js` | the annotated code (`pddA`, used by cutter) and the offsets of a line (`pddc`) |
+| `mlil.js` | the medium level IL in JSON (`pddj`, see doc/mlil.md) |
 
 The printers never build strings: each line is a list of tokens (see `tokens.js`),
 `[kind, text, address?]`, which the theme renders with or without colors and which
@@ -156,9 +159,25 @@ generic and must never check `asm.arch`.
   and are added to `rizin_natives` in `c/jsdec-rizin.c`. Format the C files with
   `clang-format --assume-filename=x.cpp -i c/*.c`.
 
+## The medium level IL (pddj)
+
+`mlil.js` converts the `Decompiler` of `main.js`, after all its passes, into the JSON of
+`pddj` (see [doc/mlil.md](doc/mlil.md)); it never runs a pass of its own:
+
+* the blocks and the statements are the ones which `pdd` prints, with their RzIL;
+* the nodes created by the passes which RzIL can express are converted back to RzIL
+  (`ult x y` is `inv (ule y x)`); the others (`fcmp`, `addrof`) are listed in
+  doc/mlil.md;
+* the `ast` follows `printAst()` of `structurer.js` and `decompile()` of `main.js`: a change
+  to how they print the code must be done also there, or the two outputs differ.
+
+A change to the format must update doc/mlil.md, doc/mlil.schema.json and
+`tools/mlil_check.py`, and increment `VERSION` of `mlil.js` when it is not compatible.
+
 ## Testing
 
 There is no test suite for the RzIL decompiler yet: test a change by decompiling the
 functions of real binaries of the architecture (`pdda` shows which instruction gives each
 line), and compare the output of `pddf` before and after the change on the other
-architectures, which share all the generic passes.
+architectures, which share all the generic passes. For `pddj`, check the outputs with
+`python3 tools/mlil_check.py --schema <file.json>`.

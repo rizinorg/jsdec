@@ -42,7 +42,7 @@ Usage: pdd[?]   # Core plugin for jsdec
 | pdd  # decompile current function
 | pdda # decompile current function with side assembly
 | pddA # decompile current function with annotation output
-| pddc # decompiled code is returned to rizin as 'file:line code' (via CL)
+| pddc # decompiled code is returned as comments ('func:line:code')
 | pddf # decompile all functions
 | pddi # generate issue data
 | pddj # decompile current function as json

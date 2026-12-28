@@ -135,9 +135,8 @@ static const RzCmdDescHelp pdd_usage = {
 	.summary = "Core plugin for jsdec",
 };
 
-// static_description_no_args(cmd_pdd_star,"decompiled code is returned to rizin as comment (via CCu)");
 static_description_no_args(pdd, "decompile current function");
-static_description_no_args(pddc, "decompiled code is returned to rizin as 'file:line code' (via CL)");
+static_description_no_args(pddc, "decompiled code is returned as comments ('func:line:code')");
 static_description_no_args(pdda, "decompile current function with side assembly");
 static_description_no_args(pddj, "decompile current function as json");
 static_description_no_args(pddA, "decompile current function with annotation output");

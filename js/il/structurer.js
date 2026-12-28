@@ -899,4 +899,4 @@ function verify(flowGraph, entry, ast, runs = 2000, limit = 80) {
     return { ok: true, runs };
 }
 
-export default { buildAst, printAst, exprToString, verify };
+export default { buildAst, printAst, exprToString, mkNot, verify };

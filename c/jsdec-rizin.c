@@ -222,6 +222,7 @@ static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.paddr", "if true, all xrefs uses physical addresses compare.", false);
 	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
 	rz_config_add_bool(cfg, "jsdec.il", "if true, decompiles via RzIL when the architecture supports it.", true);
+	rz_config_add_bool(cfg, "jsdec.json.ssa", "if true, pddj returns the IL in SSA form (versions and phis).", false);
 	rz_config_add_bool(cfg, "jsdec.il.sh.fixed.bank", "SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.", true);
 }
 

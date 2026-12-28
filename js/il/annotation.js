@@ -54,6 +54,41 @@ function number(text) {
 	return BigInt.asUintN(64, negative ? -value : value);
 }
 
+/**
+ * The code of each instruction in a line (token list with marks): [[start, address]], where
+ * start is in bytes from the start of the line and address is a decimal string. The code
+ * before the first mark belongs to it; the declaration of the function (the line with its
+ * name and without marks) is the code of its entry.
+ * @param {Array} tokens - the line
+ * @param {BigInt} entry - address of the function
+ * @returns {Array}
+ */
+export function lineOffsets(tokens, entry) {
+	const ranges = [];
+	let size = 0;
+	let declaration = false;
+	for (const [kind, text] of cat(tokens)) {
+		declaration = declaration || kind === K.function;
+		if (kind !== K.mark) {
+			size += utf8(text);
+			continue;
+		}
+		const last = ranges[ranges.length - 1];
+		if (!last) {
+			ranges.push([0, text]);
+		} else if (last[0] === size) {
+			// two marks at the same place: the last one is the code which follows.
+			last[1] = text;
+		} else if (last[1] !== text) {
+			ranges.push([size, text]);
+		}
+	}
+	if (declaration && !ranges.length) {
+		ranges.push([0, entry.toString()]);
+	}
+	return ranges;
+}
+
 class Annotations {
 	/**
 	 * @param {BigInt} entry - address of the function
@@ -110,33 +145,18 @@ class Annotations {
 	// adds a line (token list) to the code.
 	line(tokens) {
 		const begin = this.size;
-		// [start, address (string)] of the code of each instruction
-		const ranges = [];
-		let declaration = false;
+		const ranges = lineOffsets(tokens, this.entry);
 		for (const [kind, text, address] of cat(tokens)) {
-			declaration = declaration || kind === K.function;
 			if (kind === K.mark) {
-				const last = ranges[ranges.length - 1];
-				if (!last) {
-					ranges.push([begin, text]);
-				} else if (last[0] === this.size) {
-					// two marks at the same place: the last one is the code which follows.
-					last[1] = text;
-				} else if (last[1] !== text) {
-					ranges.push([this.size, text]);
-				}
 				continue;
 			}
 			this.token(this.size, kind, text, address);
 			this.code += text;
 			this.size += utf8(text);
 		}
-		if (declaration && !ranges.length) {
-			ranges.push([begin, this.entry.toString()]);
-		}
 		ranges.forEach(([start, offset], i) => {
-			const end = i + 1 < ranges.length ? ranges[i + 1][0] : this.size;
-			this.add(start, end, 'offset', { offset });
+			const end = i + 1 < ranges.length ? begin + ranges[i + 1][0] : this.size;
+			this.add(begin + start, end, 'offset', { offset });
 		});
 		this.code += '\n';
 		this.size += 1;

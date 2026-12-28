@@ -25,8 +25,9 @@ import Widths from './widths.js';
 import RegisterUse from './registers.js';
 import Signature from './signature.js';
 import Assembly from './assembly.js';
-import annotate from './annotation.js';
-import { K, cat, tok, join, Theme } from './tokens.js';
+import annotate, { lineOffsets } from './annotation.js';
+import MLIL, { FORMAT, VERSION } from './mlil.js';
+import { K, cat, tok, join, plain, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
 const comment = text => tok(K.comment, text);
@@ -44,6 +45,15 @@ function functionName(address) {
 		return fcn && fcn.offset === address ? fcn.name : null;
 	} catch (e) {
 		return null;
+	}
+}
+
+// true when the address is within a function.
+function functionAround(address) {
+	try {
+		return !!rizin.function_at(address);
+	} catch (e) {
+		return false;
 	}
 }
 
@@ -566,7 +576,7 @@ class Decompiler {
 		this.labels = new Set();
 		this.printed = new Set();
 		// the marks of the instructions are used by the assembly and by the annotations.
-		this.asm = options.assembly || options.annotation ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
+		this.asm = options.assembly || options.annotation || options.codeline ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
 		const system = rules.systemRegisters(context.regs);
 		const used = new Set();
 		if (system.size) {
@@ -580,11 +590,15 @@ class Decompiler {
 		this.printer.setParams(this.signature.names);
 		const registers = context.cc || !rules.usesRegisters ? null : new RegisterUse(context, () => new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')));
 		const results = registers ? registers.results(graph.entry) : [];
+		// the registers which can have the results (see registers.js)
+		this.results = results;
 		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer, this.signature.retBits);
 		// the results and the arguments are the registers which are used (see registers.js)
 		this.hasRegisters = !!registers;
 		if (registers) {
-			this.signature.useRegisters(registers.args(graph.entry));
+			// the registers which the function reads (see registers.js)
+			this.registerArgs = registers.args(graph.entry);
+			this.signature.useRegisters(this.registerArgs);
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
@@ -1005,10 +1019,36 @@ class Decompiler {
 		return flow;
 	}
 
+	/**
+	 * The AST of the structurer and the blocks which only labels reach (see unreached),
+	 * built once and shared by the code (decompile) and the IL (mlil.js).
+	 */
+	structure() {
+		if (!this.structured) {
+			const unreached = this.unreached();
+			const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels);
+			collect(ast, this.labels);
+			this.structured = { ast, unreached };
+		}
+		return this.structured;
+	}
+
+	// size of the returned value when its type is unknown, 0 when there is none.
+	returnBits() {
+		const returns = Array.from(this.blocks.values()).some(b => b.term && b.term.kind === 'return' && this.returnsValue(b.term));
+		return returns ? this.printer.regs.get(this.returned) || 0 : 0;
+	}
+
+	// the variables of the function which are not arguments (see ssa.variables).
+	get locals() {
+		if (!this.variables) {
+			this.variables = this.ssa.variables();
+		}
+		return this.variables;
+	}
+
 	decompile() {
-		const unreached = this.unreached();
-		const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels);
-		collect(ast, this.labels);
+		const { ast, unreached } = this.structure();
 		const hooks = {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
@@ -1038,15 +1078,14 @@ class Decompiler {
 			const cond = jumps.length === 1 && block.jump === unreached[i + 1] ? this.notCond(a) : this.cond(a);
 			body.push(cat(INDENT, kw('if'), ' (', cond, ') ', jumps[0], jumps.length > 1 ? cat(' ', kw('else'), ' ', jumps[1]) : null));
 		});
-		const locals = this.ssa.variables().map(v => {
+		const locals = this.locals.map(v => {
 			const size = v.size ? cat('[', tok(K.number, hex(v.size)), ']') : null;
 			return cat(INDENT, tok(K.type, uint(v.bits)), ' ', tok(K.variable, v.name), size, ';');
 		});
 		if (locals.length > 0) {
 			locals.push(cat(''));
 		}
-		const returns = Array.from(this.blocks.values()).some(b => b.term && b.term.kind === 'return' && this.returnsValue(b.term));
-		const header = this.signature.declaration(this.graph.name, returns ? this.printer.regs.get(this.returned) || 0 : 0);
+		const header = this.signature.declaration(this.graph.name, this.returnBits());
 		return [header].concat(locals, body, [cat('}')]);
 	}
 }
@@ -1066,15 +1105,24 @@ function collect(stmts, labels) {
 }
 
 // options of the pdd subcommands which are supported by this decompiler.
-const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all', '--annotation': 'annotation' };
+const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all', '--annotation': 'annotation', '--as-json': 'json', '--as-code-line': 'codeline' };
 
 // prints the annotated code (i.e. for cutter), converting the addresses to strings.
 function printAnnotated(result) {
 	console.log(JSON.stringify(result, (key, value) => (typeof value === 'bigint' ? value.toString() : value)));
 }
 
-// prints a message; the annotated code is always JSON, so the message becomes a comment.
+// prints the IL of a function (pddj), converting the addresses to strings.
+function printJSON(result) {
+	console.log(JSON.stringify(result, (key, value) => (typeof value === 'bigint' ? '0x' + value.toString(16) : value)));
+}
+
+// prints a message; the annotated code and the IL are always JSON, so the message becomes a comment or an error.
 function report(options, text) {
+	if (options.json) {
+		printJSON({ format: FORMAT, version: VERSION, errors: [text] });
+		return;
+	}
 	if (!options.annotation) {
 		console.log(text);
 		return;
@@ -1092,7 +1140,7 @@ export function supports(args) {
 
 // parses the arguments; returns { assembly, all, color, annotation } or null when there is an unsupported one.
 function parse(args) {
-	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0, annotation: false };
+	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0, annotation: false, json: false, codeline: false };
 	const used = args.filter(x => x !== '');
 	const unknown = used.filter(x => !OPTIONS[x]);
 	used.forEach(x => {
@@ -1102,8 +1150,8 @@ function parse(args) {
 		report(options, 'jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
 		return null;
 	}
-	if (options.annotation) {
-		// the annotated code is only the code of one function, without colors.
+	if (options.annotation || options.json || options.codeline) {
+		// the annotated code, the IL and the code lines are only the ones of one function, without colors.
 		options.assembly = false;
 		options.all = false;
 		options.color = false;
@@ -1127,27 +1175,54 @@ function crash(e, address) {
 		'and attach the binary which produces the crash and the address of the function.';
 }
 
+/**
+ * pddc: each line of the code becomes a comment of the instruction it comes from, as
+ * <function>:<line>:<code>, where line is its number in the output of pdd; a line with the
+ * code of more instructions is added to the first one, the lines of no instruction (i.e. a
+ * closing brace) are not added.
+ */
+function addCodeLines(graph, code) {
+	code.forEach((line, i) => {
+		const ranges = lineOffsets(line, graph.entry);
+		const text = plain(line).trim();
+		if (ranges.length && text) {
+			rizin.append_comment(BigInt(ranges[0][1]), graph.name + ':' + (i + 1) + ':' + text);
+		}
+	});
+}
+
 // decompiles the function at the current offset.
 function decompileFunction(context, options) {
 	let graph = null;
 	try {
+		if (!functionAround(rizin.offset())) {
+			report(options, 'jsdec.il: no function at the current offset, please analyze it first.');
+			return;
+		}
 		graph = rizin.il_graph();
-		if (!graph.blocks.length) {
+		if (!graph || !graph.blocks.length) {
 			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
 		const callees = relocCallees(context, graph, options);
 		const decompiler = new Decompiler(callees.size ? Object.assign({}, context, { relocCallees: callees }) : context, graph, options);
+		if (options.json) {
+			printJSON(new MLIL(decompiler, { ssa: rizin.config_bool('jsdec.json.ssa') }).build());
+			return;
+		}
 		const code = [cat(comment('/* jsdec pseudo code output (RzIL) */'))].concat(decompiler.decompile());
 		if (options.annotation) {
 			printAnnotated(annotate(code, graph.entry, decompiler.printer.params));
+			return;
+		} else if (options.codeline) {
+			addCodeLines(graph, code);
 			return;
 		}
 		const lines = options.assembly ? decompiler.asm.layout(code) : code;
 		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
 		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
-		report(options, crash(e, graph ? graph.entry : rizin.offset()));
+		report(options, crash(e, graph && graph.entry !== undefined ? graph.entry : rizin.offset()));
 	}
 }
 
@@ -1195,6 +1270,6 @@ export default function main(args, context) {
 		run(args, context === undefined ? rizin.il_context() : context);
 	} catch (e) {
 		// the exception can come from parse(): only the format of the output is needed.
-		report({ annotation: args.includes('--annotation') }, crash(e, rizin.offset()));
+		report({ annotation: args.includes('--annotation'), json: args.includes('--as-json') }, crash(e, rizin.offset()));
 	}
 }

@@ -55,7 +55,9 @@ Usage: pdd[?]   # Core plugin for jsdec
 | pdd  # decompile current function
 | pdda # decompile current function with side assembly
 | pddA # decompile current function with annotation output
+| pddc # decompiled code is returned as comments ('func:line:code')
 | pddf # decompile all functions
+| pddj # decompile current function as json (medium level IL)
 ```
 
 `pdda` shows the assembly next to the code:
@@ -82,6 +84,15 @@ Usage: pdd[?]   # Core plugin for jsdec
 
 `pddA` returns the code with its annotations (syntax highlight and the address of each line) as JSON; it is used by the [cutter](https://github.com/rizinorg/cutter) plugin.
 
+`pddc` adds each line of the code as a comment of the instruction it comes from, as
+`<function>:<line>:<code>` (i.e. `sym.phase_4:6:rax = sym.imp.__isoc99_sscanf (s, 0x4025cf, &var_10h);`),
+where `<line>` is the number of the line in the output of `pdd`; a line with the code of
+more instructions is added to the first one.
+
+`pddj` returns the function as a medium level IL in JSON: the RzIL of rizin after all the
+passes of jsdec (blocks, statements, variables, calling convention), plus an AST of the
+code printed by `pdd`. The format is documented in [doc/mlil.md](doc/mlil.md).
+
 # Evaluable vars
 
 You can use these in your `.rizinrc` file.
@@ -91,6 +102,7 @@ jsdec.il                | if true, decompiles via RzIL when the architecture sup
 jsdec.asm               | if true, shows pseudo next to the assembly.
 jsdec.il.sh.fixed.bank  | SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.
 jsdec.debug             | if true, shows the exception when jsdec crashes.
+jsdec.json.ssa          | if true, pddj returns the IL in SSA form (versions and phis).
 e scr.color             | enables syntax colors.
 ```
 
@@ -109,9 +121,8 @@ _dA__ 32 64      alpha       LGPL3   DEC Alpha Capstone-based disassembler
 
 # Old decompiler
 
-The architectures without RzIL, and the other `pdd` subcommands (`pddc`, `pddi` and
-`pddj`), use the old decompiler, which is in `js/old` and is no longer
-developed: see [its README](js/old/README.md). `e jsdec.il=false` always uses it.
+The architectures without RzIL, and `pddi`, use the old decompiler, which is in `js/old`
+and is no longer developed: see [its README](js/old/README.md). `e jsdec.il=false` always uses it.
 
 # Report an Issue
 

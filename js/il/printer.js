@@ -788,4 +788,4 @@ export default class ILPrinter {
 	}
 }
 
-export { INDENT, hex, uint };
+export { INDENT, hex, uint, negative };
