@@ -211,7 +211,7 @@ RIZIN_NATIVE(graph) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Registers the jsdec options, including `jsdec.il` (experimental RzIL decompiler).
+ * Registers the jsdec options, including `jsdec.il` (RzIL decompiler).
  */
 static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly.", false);
@@ -221,7 +221,7 @@ static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.highlight", "highlights the current address.", false);
 	rz_config_add_bool(cfg, "jsdec.paddr", "if true, all xrefs uses physical addresses compare.", false);
 	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
-	rz_config_add_bool(cfg, "jsdec.il", "experimental: if true, decompiles via RzIL when the architecture supports it.", true);
+	rz_config_add_bool(cfg, "jsdec.il", "if true, decompiles via RzIL when the architecture supports it.", true);
 	rz_config_add_bool(cfg, "jsdec.il.sh.fixed.bank", "SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.", true);
 }
 
@@ -930,7 +930,7 @@ RIZIN_NATIVE(color) {
 
 /* ------------------------------------------------------------------------- */
 
-// natives of the experimental RzIL decompiler (jsdec.il)
+// natives of the RzIL decompiler (jsdec.il)
 #include "jsdec-il.c"
 
 /* ------------------------------------------------------------------------- */

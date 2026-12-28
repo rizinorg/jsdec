@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 /**
- * Natives used by the experimental RzIL decompiler (jsdec.il).
+ * Natives used by the RzIL decompiler (jsdec.il).
  *
  * This file is not compiled on its own: it is included by jsdec-rizin.c and
  * uses its helpers (RIZIN_NATIVE, js_set_ut64, js_set_string, ...).

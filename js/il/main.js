@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 /*
- * Experimental RzIL decompiler (jsdec.il); this does not use any code from libdec.
+ * RzIL decompiler (jsdec.il); this does not use any code from libdec.
  *
  * - rizin.il_graph() returns the function blocks with the RzIL of each instruction
  * - arch.js applies the architecture specific rules, fold.js folds the constants
@@ -1111,17 +1111,34 @@ function parse(args) {
 	return options;
 }
 
+/**
+ * The message of a crash: the exception when jsdec.debug is true, otherwise what
+ * is needed to report it.
+ * @param {Error} e - the exception
+ * @param {BigInt} address - address of the function
+ * @returns {string}
+ */
+function crash(e, address) {
+	if (rizin.config_bool('jsdec.debug')) {
+		return 'jsdec.il: ' + e + '\n' + (e.stack || '');
+	}
+	return 'jsdec.il has crashed (info: ' + rizin.file() + ' @ 0x' + address.toString(16) + ').\n' +
+		'Please report the bug at https://github.com/rizinorg/jsdec/issues\n' +
+		'and attach the binary which produces the crash and the address of the function.';
+}
+
 // decompiles the function at the current offset.
 function decompileFunction(context, options) {
+	let graph = null;
 	try {
-		const graph = rizin.il_graph();
+		graph = rizin.il_graph();
 		if (!graph.blocks.length) {
 			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
 			return;
 		}
 		const callees = relocCallees(context, graph, options);
 		const decompiler = new Decompiler(callees.size ? Object.assign({}, context, { relocCallees: callees }) : context, graph, options);
-		const code = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
+		const code = [cat(comment('/* jsdec pseudo code output (RzIL) */'))].concat(decompiler.decompile());
 		if (options.annotation) {
 			printAnnotated(annotate(code, graph.entry, decompiler.printer.params));
 			return;
@@ -1130,15 +1147,12 @@ function decompileFunction(context, options) {
 		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
 		console.log(lines.map(line => theme.render(line)).join('\n'));
 	} catch (e) {
-		report(options, 'jsdec.il: ' + e + '\n' + (e.stack || ''));
+		report(options, crash(e, graph ? graph.entry : rizin.offset()));
 	}
 }
 
-/**
- * @param {string[]} args - options of the command (process.args)
- * @param {Object} [context] - rizin.il_context(), when it is already resolved
- */
-export default function main(args, context = rizin.il_context()) {
+// decompiles the function at the current offset, or all of them (pddf).
+function run(args, context) {
 	const options = parse(args);
 	if (!options) {
 		return;
@@ -1168,5 +1182,19 @@ export default function main(args, context = rizin.il_context()) {
 		});
 	} finally {
 		rizin.seek(current);
+	}
+}
+
+/**
+ * Any exception is printed as a crash (see crash()).
+ * @param {string[]} args - options of the command (process.args)
+ * @param {Object} [context] - rizin.il_context(), when it is already resolved
+ */
+export default function main(args, context) {
+	try {
+		run(args, context === undefined ? rizin.il_context() : context);
+	} catch (e) {
+		// the exception can come from parse(): only the format of the output is needed.
+		report({ annotation: args.includes('--annotation') }, crash(e, rizin.offset()));
 	}
 }
