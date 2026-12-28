@@ -12,7 +12,7 @@
  * BigInt values, while counts and stack offsets are Numbers.
  *
  * The same objects are dumped by `pddi` and read back by the testsuite (see
- * js/libdec/testsuite.js), so any change here must be reflected there.
+ * js/old/testsuite.js), so any change here must be reflected there.
  */
 
 #include <rz_util/rz_iterator.h>
