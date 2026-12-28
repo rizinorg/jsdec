@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
  * Lowers the RzIL effects of a block into a list of statements plus a terminator.
@@ -124,7 +124,7 @@ export function hasJump(e) {
 	return e.op === 'jmp' || Object.keys(e).some(k => k !== 'op' && hasJump(e[k]));
 }
 
-function findJump(e) {
+export function findJump(e) {
 	if (!e || typeof e !== 'object') {
 		return null;
 	}
@@ -210,10 +210,25 @@ export default class Lowering {
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
 		this.callees = new Map();
+		// offset of a call => what is known about the function called through a relocated
+		// pointer (i.e. a GOT entry), found after the SSA (see main.js)
+		this.relocCallees = context.relocCallees || new Map();
 		// RegisterUse, only when there is no calling convention
 		this.registers = context.registers || null;
 		// the other registers read by the callers of the function
 		this.outputs = context.outputs || [];
+	}
+
+	/**
+	 * The value returned by the function: a pair of registers is made of its halves, which
+	 * are the registers set by the instructions (see arch.js pair).
+	 */
+	returnValue() {
+		if (!this.returned) {
+			return null;
+		}
+		const pair = this.rules.pair(this.returned);
+		return pair ? { op: 'append', x: variable(pair[1]), y: variable(pair[0]) } : variable(this.returned);
 	}
 
 	/**
@@ -277,7 +292,7 @@ export default class Lowering {
 			if (op.call) {
 				this.call(op);
 				if (op.tailCall) {
-					this.term = { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
+					this.term = { kind: 'return', x: this.returnValue(), outputs: this.outputs.map(variable), op };
 				}
 				return;
 			}
@@ -345,7 +360,7 @@ export default class Lowering {
 	jump(block, op, dst) {
 		const x = clone(dst);
 		if (op.ret && x.op !== 'ite') {
-			return { kind: 'return', x: this.returned ? variable(this.returned) : null, outputs: this.outputs.map(variable), op };
+			return { kind: 'return', x: this.returnValue(), outputs: this.outputs.map(variable), op };
 		} else if (x.op === 'bitv') {
 			return { kind: 'tail', target: x, op };
 		} else if (block.cases.length) {
@@ -383,7 +398,7 @@ export default class Lowering {
 			target = set ? set.x : target;
 		}
 		target = target ? clone(target) : null;
-		const info = target && target.op === 'bitv' ? this.callee(target.value) : null;
+		const info = target && target.op === 'bitv' ? this.callee(target.value) : this.relocCallees.get(op.offset) || null;
 		if (this.registers) {
 			this.registerCall(target, info);
 			return;
@@ -409,6 +424,24 @@ export default class Lowering {
 			rets: this.ret && !(info && info.exact && info.ret && info.ret.is_void) ? [this.ret] : [],
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
+		this.splitResult(this.ret);
+	}
+
+	/**
+	 * After a call, the halves of the register of the result, when the instructions use
+	 * only its halves (see arch.js pair: i.e. rl4 and rh4 of r4 of the C166).
+	 */
+	splitResult(ret) {
+		const pair = ret ? this.rules.pair(ret) : null;
+		if (!pair || pair.includes(ret)) {
+			return;
+		}
+		const bits = this.printer.regs.get(pair[0]);
+		const fill = { op: 'b0' };
+		const high = { op: 'shiftr', fill, x: variable(ret), y: { op: 'bitv', bits: 32, value: BigInt(bits) } };
+		this.push({ kind: 'assign', name: pair[0], x: { op: 'cast', bits, fill, x: variable(ret) }, bits });
+		this.push({ kind: 'assign', name: pair[1], x: { op: 'cast', bits, fill, x: high }, bits });
+		pair.forEach(name => this.defined.delete(name));
 	}
 
 	/**
@@ -457,7 +490,7 @@ export default class Lowering {
 	/**
 	 * A call with the registers chosen by the rules of the architecture (see arch.js).
 	 */
-	specialCall(target, info, { args, hidden, variadic, result, clobbers }) {
+	specialCall(target, info, { args, hidden, variadic, stack, result, clobbers }) {
 		const changed = clobbers ? Array.from(new Set(clobbers.concat(Array.from(this.system)))) : this.clobbers;
 		const at = offset => ({ op: 'add', x: variable(this.sp), y: { op: 'bitv', bits: this.printer.regs.get(this.sp), value: BigInt(offset) } });
 		const argument = ({ regs, stack }) => {
@@ -475,8 +508,9 @@ export default class Lowering {
 			name: info ? info.name : null,
 			args: args.map(argument),
 			hidden: hidden.map(variable),
-			sp: variadic === null ? null : at(variadic),
-			stack: variadic === null ? null : { count: -1, min: 0 },
+			// the arguments on the stack (see SSA): an exact count, or variable
+			sp: stack ? at(stack.offset) : variadic === null ? null : at(variadic),
+			stack: stack ? { count: stack.count, min: stack.min } : variadic === null ? null : { count: -1, min: 0 },
 			defs: changed.concat(pair ? [ret] : []),
 			rets: result,
 		});

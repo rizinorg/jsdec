@@ -12,7 +12,7 @@
  * BigInt values, while counts and stack offsets are Numbers.
  *
  * The same objects are dumped by `pddi` and read back by the testsuite (see
- * js/libdec/testsuite.js), so any change here must be reflected there.
+ * js/old/testsuite.js), so any change here must be reflected there.
  */
 
 #include <rz_util/rz_iterator.h>
@@ -211,19 +211,24 @@ RIZIN_NATIVE(graph) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Registers the jsdec options; `jsdec.il` (experimental RzIL decompiler) is
- * registered only when the caller supports it.
+ * Registers the jsdec options, including `jsdec.il` (RzIL decompiler).
  */
 static void jsdec_config_register(RzConfig *cfg) {
-	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly.", false);
+	rz_config_add_bool(cfg, "jsdec.asm", "if true, shows pseudo next to the assembly (old decompiler only, the RzIL one uses pdda).", false);
 	rz_config_add_bool(cfg, "jsdec.blocks", "if true, shows only scopes blocks.", false);
 	rz_config_add_bool(cfg, "jsdec.casts", "if false, hides all casts in the pseudo code.", false);
 	rz_config_add_bool(cfg, "jsdec.debug", "do not catch exceptions in jsdec.", false);
 	rz_config_add_bool(cfg, "jsdec.highlight", "highlights the current address.", false);
 	rz_config_add_bool(cfg, "jsdec.paddr", "if true, all xrefs uses physical addresses compare.", false);
 	rz_config_add_bool(cfg, "jsdec.xrefs", "if true, shows all xrefs in the pseudo code.", false);
-	rz_config_add_bool(cfg, "jsdec.il", "experimental: if true, decompiles via RzIL.", false);
+	rz_config_add_bool(cfg, "jsdec.il", "if true, decompiles via RzIL when the architecture supports it.", true);
+	rz_config_add_bool(cfg, "jsdec.il.ssa.json", "if true, pddj returns the IL in SSA form (versions and phis).", false);
 	rz_config_add_bool(cfg, "jsdec.il.sh.fixed.bank", "SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.", true);
+	rz_config_add_bool(cfg, "jsdec.il.read.constants", "if true, the loads from read-only memory (and the MIPS GOT) are replaced by their values.", true);
+	rz_config_add_bool(cfg, "jsdec.il.mips.t9.entry", "MIPS: if true, t9 holds the address of the function at its start (PIC ABI).", true);
+	rz_config_add_integer(cfg, "jsdec.il.copy.return", "max statements of a return block which is copied in place of a goto (0: only the empty ones).", 2);
+	rz_config_add_integer(cfg, "jsdec.il.max.cluster", "max conditional blocks merged into one && / || condition (1: none).", 10);
+	rz_config_add_bool(cfg, "jsdec.il.tms320.compiler.mode", "TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS).", true);
 }
 
 /**
@@ -347,6 +352,52 @@ RIZIN_NATIVE(flag_at) {
 		}
 	}
 	return JS_NULL;
+}
+
+// name of the reloc flag of the relocation which patches exactly the bits at the address
+// (i.e. a GOT entry), or null; the reloc.target flags name where other relocations point.
+// When another relocation of the same symbol took the reloc flag first (the ones of the
+// instructions of an object, or another GOT entry), the flag of the entry has the suffix of
+// its address (reloc.foo.8000330), which the name drops: the value is the same symbol.
+RIZIN_NATIVE(reloc_at) {
+	RIZIN_CHECK_ARGC(2);
+	ut64 addr = 0;
+	ut32 bits = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr) || JS_ToUint32(ctx, &bits, argv[1])) {
+		return JS_EXCEPTION;
+	}
+	if (bits < 8 || bits % 8) {
+		return JS_NULL;
+	}
+	RzBinReloc *reloc = rz_core_getreloc(core, addr, bits / 8);
+	// with an addend, the name of the relocation is not the value (i.e. .text + 0x40)
+	if (!reloc || reloc->vaddr != addr || rz_bin_reloc_size(reloc) != bits || reloc->addend) {
+		return JS_NULL;
+	}
+	const RzList *flags = rz_flag_get_list(core->flags, addr);
+	RzListIter *iter = NULL;
+	RzFlagItem *flag = NULL;
+	rz_list_foreach (flags, iter, flag) {
+		if (!flag->space || strcmp(flag->space->name, RZ_FLAGS_FS_RELOCS) || strstr(flag->name, "reloc.target.")) {
+			continue;
+		}
+		char suffix[32];
+		rz_strf(suffix, ".%" PFMT64x, addr);
+		size_t length = strlen(flag->name);
+		size_t suffix_length = strlen(suffix);
+		if (length > suffix_length + strlen("reloc.") && !strcmp(flag->name + length - suffix_length, suffix)) {
+			return JS_NewStringLen(ctx, flag->name, length - suffix_length);
+		}
+		return JS_NewString(ctx, flag->name);
+	}
+	return JS_NULL;
+}
+
+// name of the default calling convention (analysis.cc, or the one of the architecture), or null.
+RIZIN_NATIVE(cc_default) {
+	RIZIN_CHECK_ARGC(0);
+	const char *cc = rz_analysis_cc_default(core->analysis);
+	return cc ? JS_NewString(ctx, cc) : JS_NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -885,7 +936,7 @@ RIZIN_NATIVE(color) {
 
 /* ------------------------------------------------------------------------- */
 
-// natives of the experimental RzIL decompiler (jsdec.il)
+// natives of the RzIL decompiler (jsdec.il)
 #include "jsdec-il.c"
 
 /* ------------------------------------------------------------------------- */
@@ -906,6 +957,8 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "seek", js_rizin_seek, 1 },
 	{ "flag_offset", js_rizin_flag_offset, 1 },
 	{ "flag_at", js_rizin_flag_at, 1 },
+	{ "reloc_at", js_rizin_reloc_at, 2 },
+	{ "cc_default", js_rizin_cc_default, 0 },
 	{ "file", js_rizin_file, 0 },
 	{ "functions", js_rizin_functions, 0 },
 	{ "function_at", js_rizin_function_at, 1 },
@@ -924,6 +977,7 @@ static const RizinNativeEntry rizin_natives[] = {
 	{ "il_callers", js_rizin_il_callers, 1 },
 	{ "il_context", js_rizin_il_context, 0 },
 	{ "il_callee", js_rizin_il_callee, 1 },
+	{ "il_reloc_callee", js_rizin_il_reloc_callee, 1 },
 	{ "il_signature", js_rizin_il_signature, 0 },
 	{ "il_read_constant", js_rizin_il_read_constant, 2 },
 	{ "il_color", js_rizin_il_color, 1 },
@@ -931,12 +985,10 @@ static const RizinNativeEntry rizin_natives[] = {
 };
 
 /**
- * Creates the `rizin` global object holding all the native functions;
- * `rizin.il_supported` tells whether the `jsdec.il` option exists.
+ * Creates the `rizin` global object holding all the native functions.
  */
-static void jsdec_rizin_register(JSContext *ctx, JSValue global, bool il) {
+static void jsdec_rizin_register(JSContext *ctx, JSValue global) {
 	JSValue rizin = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, rizin, "il_supported", JS_NewBool(ctx, il));
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(rizin_natives); i++) {
 		const RizinNativeEntry *entry = &rizin_natives[i];
 		JS_SetPropertyStr(ctx, rizin, entry->name, JS_NewCFunction(ctx, entry->func, entry->name, entry->length));

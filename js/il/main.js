@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
- * Experimental RzIL decompiler (jsdec.il); this does not use any code from libdec.
+ * RzIL decompiler (jsdec.il); this does not use any code from libdec.
  *
  * - rizin.il_graph() returns the function blocks with the RzIL of each instruction
  * - arch.js applies the architecture specific rules, fold.js folds the constants
@@ -11,12 +11,13 @@
  * - the structurer converts the control flow graph into an AST
  * - the printer converts the statements into C-like code
  * - assembly.js adds the instructions next to the code (pdda)
+ * - annotation.js converts the code into the annotated code (pddA, cutter)
  */
 
 import Structurer from './structurer.js';
 import ILPrinter, { INDENT, hex, uint } from './printer.js';
 import Fold from './fold.js';
-import Lowering, { flatten, reads, writes, hasJump, isVar, replaceVars, directJump } from './lower.js';
+import Lowering, { clone, flatten, findJump, reads, writes, hasJump, isVar, replaceVars, directJump } from './lower.js';
 import SSA from './ssa.js';
 import ArchRules from './arch.js';
 import evaluateConstants from './loops.js';
@@ -24,7 +25,9 @@ import Widths from './widths.js';
 import RegisterUse from './registers.js';
 import Signature from './signature.js';
 import Assembly from './assembly.js';
-import { K, cat, tok, join, Theme } from './tokens.js';
+import annotate, { lineOffsets } from './annotation.js';
+import MLIL, { FORMAT, VERSION } from './mlil.js';
+import { K, cat, tok, join, plain, Theme } from './tokens.js';
 
 const kw = text => tok(K.keyword, text);
 const comment = text => tok(K.comment, text);
@@ -45,6 +48,15 @@ function functionName(address) {
 	}
 }
 
+// true when the address is within a function.
+function functionAround(address) {
+	try {
+		return !!rizin.function_at(address);
+	} catch (e) {
+		return false;
+	}
+}
+
 // name of a called address: the function, or its symbol when it is not analyzed.
 function calleeName(address) {
 	const name = functionName(address);
@@ -59,12 +71,67 @@ function calleeName(address) {
 	}
 }
 
+// { name, address } of the relocation of the bits read at the address (in bytes), or null.
+function relocAt(address, bits) {
+	try {
+		const name = rizin.reloc_at(address, bits);
+		return name ? { name, address } : null;
+	} catch (e) {
+		return null;
+	}
+}
+
+/**
+ * What is known about the functions called through relocated pointers (i.e. the GOT
+ * entries): the target of such a call is a register, whose value is known only after the
+ * SSA. A first decompilation of a copy of the graph finds them: Map offset of the call =>
+ * il_callee of the import.
+ */
+function relocCallees(context, graph, options) {
+	const callees = new Map();
+	const indirect = graph.blocks.some(b => b.ops.some(op => {
+		const jmp = op.call && op.il ? findJump(op.il) : null;
+		return !!jmp && jmp.dst.op !== 'bitv';
+	}));
+	if (!indirect) {
+		return callees;
+	}
+	const probe = new Decompiler(context, clone(graph), Object.assign({}, options, { assembly: false, annotation: false }));
+	const unit = probe.addressUnit;
+	probe.ssa.callTargets().forEach((found, offset) => {
+		const target = probe.codeTarget(found);
+		if ((target.op !== 'load' && target.op !== 'loadw') || !target.key || target.key.op !== 'bitv') {
+			return;
+		}
+		const bits = target.op === 'load' ? 8 : target.bits;
+		if (!relocAt(target.key.value * unit, bits)) {
+			return;
+		}
+		try {
+			const info = rizin.il_reloc_callee(target.key.value * unit);
+			if (info) {
+				callees.set(offset, info);
+			}
+		} catch (e) {
+			// the callee stays unknown
+		}
+	});
+	return callees;
+}
+
 // true when a function starts at the address (the other symbols can be labels or data).
 function isFunction(address) {
 	return !!functionName(address) || /^sym\./.test(calleeName(address) || '');
 }
 
 const isNop = e => e.op === 'nop' || e.op === 'empty';
+
+// offset from the entry stack pointer => name, of the stack variables of rizin (see stack.js)
+function stackNames() {
+	return new Map(rizin.variables()
+		.filter(v => v.stack !== undefined)
+		.map(v => [BigInt(v.stack), v.name]));
+}
 
 /**
  * Resolves the destination of the final jump of an instruction when it is a
@@ -93,8 +160,6 @@ function resolveJump(il) {
 	return { op: 'seq', list: list.slice(0, index).concat([Object.assign({}, jmp, { dst })]) };
 }
 
-// max statements of a return block which is copied in place of a goto
-const MAX_DUPLICATE = 2;
 
 // control flow of a block without successors
 const EMPTY_BLOCK = { jump: undefined, fail: undefined, tail: null, cond: null, negated: false, pure: false, switchGuard: null };
@@ -486,8 +551,12 @@ class Decompiler {
 		const rules = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits'));
 		context = Object.assign({}, context, { regs: rules.registers(context.regs) });
 		this.context = context;
+		// bytes of each data address (see arch.js)
+		this.addressUnit = BigInt(rules.addressUnit);
+		this.codeTarget = e => rules.codeTarget(e);
 		const widths = new Widths(context);
 		this.printer = new ILPrinter(context);
+		this.printer.reloc = (address, bits) => relocAt(address * this.addressUnit, bits);
 		const addresses = new Set(graph.blocks.map(b => b.address));
 		rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
 		this.blocks = new Map(graph.blocks.map(b => [b.address, new Block(b, addresses, rules, widths)]));
@@ -504,7 +573,8 @@ class Decompiler {
 		this.condNodes = new Map();
 		this.labels = new Set();
 		this.printed = new Set();
-		this.asm = options.assembly ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
+		// the marks of the instructions are used by the assembly and by the annotations.
+		this.asm = options.assembly || options.annotation || options.codeline ? new Assembly(graph, options.color ? op => rizin.il_color_asm(op.disasm, op.type) : null) : null;
 		const system = rules.systemRegisters(context.regs);
 		const used = new Set();
 		if (system.size) {
@@ -518,21 +588,32 @@ class Decompiler {
 		this.printer.setParams(this.signature.names);
 		const registers = context.cc || !rules.usesRegisters ? null : new RegisterUse(context, () => new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')));
 		const results = registers ? registers.results(graph.entry) : [];
-		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer);
+		// the registers which can have the results (see registers.js)
+		this.results = results;
+		this.returned = registers ? results[0] : rules.returned(context.ret, this.signature.returnsPointer, this.signature.retBits);
 		// the results and the arguments are the registers which are used (see registers.js)
 		this.hasRegisters = !!registers;
 		if (registers) {
-			this.signature.useRegisters(registers.args(graph.entry));
+			// the registers which the function reads (see registers.js)
+			this.registerArgs = registers.args(graph.entry);
+			this.signature.useRegisters(this.registerArgs);
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackBias: rules.stackBias, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
 		this.ssa = new SSA(this.blocks, graph.entry, this.printer, context);
 		this.ssa.run();
 		this.blocks.forEach(b => {
+			if (b.conditional && b.term && b.term.kind === 'cond' && b.term.x && (b.term.x.op === 'b1' || b.term.x.op === 'b0')) {
+				// the simplifications found the side which is taken (i.e. the check of a
+				// counted loop before its first iteration): the other one is not reached.
+				b.jump = b.term.x.op === 'b1' ? b.jump : b.fail;
+				b.fail = undefined;
+				b.term = null;
+			}
 			b.pure = b.conditional && !!b.term.x && b.stmts.length === 0;
 		});
 	}
@@ -581,14 +662,18 @@ class Decompiler {
 	 * removed with the dead code).
 	 */
 	setEntryValues(entry) {
+		if (typeof entry === 'function') {
+			entry = entry(BigInt(this.graph.entry));
+		}
 		const block = this.blocks.get(this.graph.entry);
-		const isUsed = entry && Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(entry.status)));
+		const isUsed = e => !e.status || Array.from(this.blocks.values()).some(b => b.ops.some(op => op.il && reads(op.il).has(e.status)));
 		// in a loop the values would be set again
 		const isTarget = b => [b.jump, b.fail].concat(b.cases.map(c => c.jump)).includes(this.graph.entry);
 		if (!block || !block.ops.length || Array.from(this.blocks.values()).some(isTarget)) {
 			return;
 		}
-		const values = this.signature.registers().concat(isUsed ? entry.values.map(v => Object.assign({ bits: 1 }, v)) : []);
+		const flags = [].concat(entry || []).filter(isUsed).flatMap(e => e.values.map(v => Object.assign({ bits: 1 }, v)));
+		const values = this.signature.registers().concat(flags);
 		block.stmts.unshift(...values.map(({ name, x, bits }) => ({ kind: 'assign', name, x: Fold.pure(x), bits, local: false, isEntry: true, op: block.ops[0] })));
 	}
 
@@ -759,15 +844,17 @@ class Decompiler {
 	// call argument: constants pointing to strings are printed as strings.
 	argument(x) {
 		if (x.op === 'bitv' && x.bits >= 16 && x.value > 0xffn) {
+			// the address of the string in the binary (the data addresses can count words)
+			const address = x.value * this.addressUnit;
 			let text = null;
 			try {
-				text = rizin.string_at(x.value);
+				text = rizin.string_at(address);
 			} catch (e) {
 				text = null;
 			}
 			if (text !== null) {
 				// preserve valid escape sequences from rizin while escaping quotes and raw backslashes.
-				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"');
+				return tok(K.string, '"' + text.replace(/\\([abfnrtv\\'0-7]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|([\\"])/g, (m, esc, raw) => (raw ? '\\' + raw : m)) + '"', address);
 			}
 		}
 		return this.printer.expr(x);
@@ -783,11 +870,17 @@ class Decompiler {
 		return cat(marks, this.printer.expr(Fold.pure({ op: 'inv', x: block.term.x })));
 	}
 
-	callName(target) {
+	callName(found) {
+		const target = this.codeTarget(found);
 		if (!target) {
 			return comment('/* unknown */');
 		} else if (target.op === 'bitv') {
-			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16));
+			return tok(K.call, calleeName(target.value) || 'fcn_' + target.value.toString(16), target.value);
+		}
+		const reloc = this.printer.relocOf(target);
+		if (reloc) {
+			// call through a relocated pointer (i.e. a GOT entry): reloc.name (args)
+			return tok(K.variable, reloc.name, reloc.address);
 		}
 		return cat('(*', this.printer.wrap(target, 14, false), ')');
 	}
@@ -822,7 +915,7 @@ class Decompiler {
 			case 'call': {
 				const ret = this.ssa.callResult(s);
 				const result = ret ? cat(printer.variable(ret), ' = ') : null;
-				const name = s.name ? tok(K.call, s.name) : this.callName(s.target);
+				const name = s.name ? tok(K.call, s.name, s.target && s.target.op === 'bitv' ? s.target.value : null) : this.callName(s.target);
 				return [cat(ind, result, name, ' (', join(s.args.map(x => this.argument(x)), ', '), ');')];
 			}
 			case 'effect':
@@ -906,12 +999,17 @@ class Decompiler {
 		return [lines.length ? label : cat(label, ' ;')].concat(lines);
 	}
 
+	// max statements of a return block which is copied in place of a goto (jsdec.il.copy.return)
+	get copyReturn() {
+		return rizin.config_int('jsdec.il.copy.return');
+	}
+
 	flow() {
 		const flow = [];
 		this.blocks.forEach(b => {
 			if (!b.conditional || b.pure) {
 				const terminates = !!b.term && (['return', 'tail', 'goto'].includes(b.term.kind) || (b.term.kind === 'switch' && !b.term.guard));
-				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= MAX_DUPLICATE;
+				const duplicate = !!b.term && b.term.kind === 'return' && b.stmts.length <= this.copyReturn;
 				flow.push({ address: b.address, jump: b.jump, fail: b.fail, terminates, duplicate, empty: !b.stmts.length && !b.term });
 				return;
 			}
@@ -924,10 +1022,36 @@ class Decompiler {
 		return flow;
 	}
 
+	/**
+	 * The AST of the structurer and the blocks which only labels reach (see unreached),
+	 * built once and shared by the code (decompile) and the IL (mlil.js).
+	 */
+	structure() {
+		if (!this.structured) {
+			const unreached = this.unreached();
+			const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels, Math.max(1, rizin.config_int('jsdec.il.max.cluster')));
+			collect(ast, this.labels);
+			this.structured = { ast, unreached };
+		}
+		return this.structured;
+	}
+
+	// size of the returned value when its type is unknown, 0 when there is none.
+	returnBits() {
+		const returns = Array.from(this.blocks.values()).some(b => b.term && b.term.kind === 'return' && this.returnsValue(b.term));
+		return returns ? this.printer.regs.get(this.returned) || 0 : 0;
+	}
+
+	// the variables of the function which are not arguments (see ssa.variables).
+	get locals() {
+		if (!this.variables) {
+			this.variables = this.ssa.variables();
+		}
+		return this.variables;
+	}
+
 	decompile() {
-		const unreached = this.unreached();
-		const ast = Structurer.buildAst(this.flow(), this.graph.entry, this.labels);
-		collect(ast, this.labels);
+		const { ast, unreached } = this.structure();
 		const hooks = {
 			cond: node => this.cond(node),
 			notCond: node => this.notCond(node),
@@ -957,15 +1081,14 @@ class Decompiler {
 			const cond = jumps.length === 1 && block.jump === unreached[i + 1] ? this.notCond(a) : this.cond(a);
 			body.push(cat(INDENT, kw('if'), ' (', cond, ') ', jumps[0], jumps.length > 1 ? cat(' ', kw('else'), ' ', jumps[1]) : null));
 		});
-		const locals = this.ssa.variables().map(v => {
+		const locals = this.locals.map(v => {
 			const size = v.size ? cat('[', tok(K.number, hex(v.size)), ']') : null;
 			return cat(INDENT, tok(K.type, uint(v.bits)), ' ', tok(K.variable, v.name), size, ';');
 		});
 		if (locals.length > 0) {
 			locals.push(cat(''));
 		}
-		const returns = Array.from(this.blocks.values()).some(b => b.term && b.term.kind === 'return' && this.returnsValue(b.term));
-		const header = this.signature.declaration(this.graph.name, returns ? this.printer.regs.get(this.returned) || 0 : 0);
+		const header = this.signature.declaration(this.graph.name, this.returnBits());
 		return [header].concat(locals, body, [cat('}')]);
 	}
 }
@@ -985,57 +1108,141 @@ function collect(stmts, labels) {
 }
 
 // options of the pdd subcommands which are supported by this decompiler.
-const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all' };
+const OPTIONS = { '--assembly': 'assembly', '--all-functions': 'all', '--annotation': 'annotation', '--as-json': 'json', '--as-code-line': 'codeline' };
 
-// parses the arguments; returns { assembly, all, color } or null when there is an unsupported one.
-function parse(args) {
-	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0 };
-	const used = args.filter(x => x !== '');
-	const unknown = used.filter(x => !OPTIONS[x]);
-	if (unknown.length) {
-		console.log('jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
-		return null;
-	}
-	used.forEach(x => {
-		options[OPTIONS[x]] = true;
-	});
-	return options;
+// prints the annotated code (i.e. for cutter), converting the addresses to strings.
+function printAnnotated(result) {
+	console.log(JSON.stringify(result, (key, value) => (typeof value === 'bigint' ? value.toString() : value)));
 }
 
-// decompiles the function at the current offset.
-function decompileFunction(context, options) {
-	try {
-		const graph = rizin.il_graph();
-		if (!graph.blocks.length) {
-			console.log('jsdec.il: no blocks found, please analyze the function first.');
-			return;
-		}
-		const decompiler = new Decompiler(context, graph, options);
-		const code = [cat(comment('/* jsdec pseudo code output (RzIL, experimental) */'))].concat(decompiler.decompile());
-		const lines = decompiler.asm ? decompiler.asm.layout(code) : code;
-		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
-		console.log(lines.map(line => theme.render(line)).join('\n'));
-	} catch (e) {
-		console.log('jsdec.il: ' + e + '\n' + (e.stack || ''));
+// prints the IL of a function (pddj), converting the addresses to strings.
+function printJSON(result) {
+	console.log(JSON.stringify(result, (key, value) => (typeof value === 'bigint' ? '0x' + value.toString(16) : value)));
+}
+
+// prints a message; the annotated code and the IL are always JSON, so the message becomes a comment or an error.
+function report(options, text) {
+	if (options.json) {
+		printJSON({ format: FORMAT, version: VERSION, errors: [text] });
+		return;
 	}
+	if (!options.annotation) {
+		console.log(text);
+		return;
+	}
+	printAnnotated(annotate([cat(comment('/* ' + text.replace(/\*\//g, '* /') + ' */'))], 0n, new Set()));
 }
 
 /**
  * @param {string[]} args - options of the command (process.args)
+ * @returns {boolean} true when this decompiler supports all the options
  */
-export default function main(args) {
+export function supports(args) {
+	return args.every(x => x === '' || !!OPTIONS[x]);
+}
+
+// parses the arguments; returns { assembly, all, color, annotation, json, codeline } or null when there is an unsupported one.
+function parse(args) {
+	const options = { assembly: false, all: false, color: rizin.config_int('scr.color') > 0, annotation: false, json: false, codeline: false };
+	const used = args.filter(x => x !== '');
+	const unknown = used.filter(x => !OPTIONS[x]);
+	used.forEach(x => {
+		options[OPTIONS[x]] = true;
+	});
+	if (unknown.length) {
+		report(options, 'jsdec.il: ' + unknown.join(', ') + ' is not supported; use `e jsdec.il=false` to use the default decompiler.');
+		return null;
+	}
+	if (options.annotation || options.json || options.codeline) {
+		// the annotated code, the IL and the code lines are only the ones of one function, without colors.
+		options.assembly = false;
+		options.all = false;
+		options.color = false;
+	}
+	return options;
+}
+
+/**
+ * The message of a crash: the exception when jsdec.debug is true, otherwise what
+ * is needed to report it.
+ * @param {Error} e - the exception
+ * @param {BigInt} address - address of the function
+ * @returns {string}
+ */
+function crash(e, address) {
+	if (rizin.config_bool('jsdec.debug')) {
+		return 'jsdec.il: ' + e + '\n' + (e.stack || '');
+	}
+	return 'jsdec.il has crashed (info: ' + rizin.file() + ' @ 0x' + address.toString(16) + ').\n' +
+		'Please report the bug at https://github.com/rizinorg/jsdec/issues\n' +
+		'and attach the binary which produces the crash and the address of the function.';
+}
+
+/**
+ * pddc: each line of the code becomes a comment of the instruction it comes from, as
+ * <function>:<line>:<code>, where line is its number in the output of pdd; a line with the
+ * code of more instructions is added to the first one, the lines of no instruction (i.e. a
+ * closing brace) are not added.
+ */
+function addCodeLines(graph, code) {
+	code.forEach((line, i) => {
+		const ranges = lineOffsets(line, graph.entry);
+		const text = plain(line).trim();
+		if (ranges.length && text) {
+			rizin.append_comment(BigInt(ranges[0][1]), graph.name + ':' + (i + 1) + ':' + text);
+		}
+	});
+}
+
+// decompiles the function at the current offset.
+function decompileFunction(context, options) {
+	let graph = null;
+	try {
+		if (!functionAround(rizin.offset())) {
+			report(options, 'jsdec.il: no function at the current offset, please analyze it first.');
+			return;
+		}
+		graph = rizin.il_graph();
+		if (!graph || !graph.blocks.length) {
+			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
+			return;
+		}
+		const callees = relocCallees(context, graph, options);
+		const decompiler = new Decompiler(callees.size ? Object.assign({}, context, { relocCallees: callees }) : context, graph, options);
+		if (options.json) {
+			printJSON(new MLIL(decompiler, { ssa: rizin.config_bool('jsdec.il.ssa.json') }).build());
+			return;
+		}
+		const code = [cat(comment('/* jsdec pseudo code output (RzIL) */'))].concat(decompiler.decompile());
+		if (options.annotation) {
+			printAnnotated(annotate(code, graph.entry, decompiler.printer.params));
+			return;
+		} else if (options.codeline) {
+			addCodeLines(graph, code);
+			return;
+		}
+		const lines = options.assembly ? decompiler.asm.layout(code) : code;
+		const theme = new Theme(options.color ? key => rizin.il_color(key) : null);
+		console.log(lines.map(line => theme.render(line)).join('\n'));
+	} catch (e) {
+		report(options, crash(e, graph && graph.entry !== undefined ? graph.entry : rizin.offset()));
+	}
+}
+
+// decompiles the function at the current offset, or all of them (pddf).
+function run(args, context) {
 	const options = parse(args);
 	if (!options) {
 		return;
 	}
-	const context = rizin.il_context();
 	if (!context) {
-		console.log('jsdec.il: this architecture does not support RzIL.');
+		report(options, 'jsdec.il: this architecture does not support RzIL.');
 		return;
 	}
 	const constants = new Map();
+	// the loads of constant memory are its values, unless the data memory is not the binary.
 	const harvard = new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')).harvard;
-	Fold.setMemory(harvard ? null : (address, bits) => {
+	Fold.setMemory(harvard || !rizin.config_bool('jsdec.il.read.constants') ? null : (address, bits) => {
 		const key = address.toString() + ':' + bits;
 		if (!constants.has(key)) {
 			constants.set(key, rizin.il_read_constant(address, bits / 8));
@@ -1054,5 +1261,19 @@ export default function main(args) {
 		});
 	} finally {
 		rizin.seek(current);
+	}
+}
+
+/**
+ * Any exception is printed as a crash (see crash()).
+ * @param {string[]} args - options of the command (process.args)
+ * @param {Object} [context] - rizin.il_context(), when it is already resolved
+ */
+export default function main(args, context) {
+	try {
+		run(args, context === undefined ? rizin.il_context() : context);
+	} catch (e) {
+		// the exception can come from parse(): only the format of the output is needed.
+		report({ annotation: args.includes('--annotation'), json: args.includes('--as-json') }, crash(e, rizin.offset()));
 	}
 }

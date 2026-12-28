@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
  * SSA form of the lowered blocks (see lower.js), used to remove the dead code
@@ -104,6 +104,16 @@ function visit(e, fn) {
 		return;
 	}
 	Object.keys(e).forEach(k => k !== 'op' && visit(e[k], fn));
+}
+
+// true when the expression reads only the arguments of the function (the variables of the
+// signature, which are never set: a register keeps its name in all its versions) and no memory.
+function isEntryOnly(e) {
+	let entry = true;
+	visit(e, v => {
+		entry = entry && v.ver === 0 && v.kind === 'local';
+	});
+	return entry && loads(e).length === 0;
 }
 
 // replaces the uses of name#ver with a copy of value.
@@ -255,12 +265,18 @@ export default class SSA {
 		this.pc = context.pc;
 		// offset from the entry stack pointer => { name, isCopy } of the argument
 		this.params = context.params || new Map();
+		// offset from the entry stack pointer => name of the stack variable of rizin
+		this.stackNames = context.stackNames || new Map();
 		// offset of the top of the stack from the stack pointer (see arch.js)
 		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
 		this.isFunction = context.isFunction || (() => false);
-		// size of a stack slot in bytes
-		this.slot = (context.mem_key_bits || context.pc_bits || 32) / 8;
+		// width of the addresses
+		this.addressBits = context.mem_key_bits || context.pc_bits || 32;
+		// bits of each address of the memory: 8, unless it is word addressed (see units in arch.js)
+		this.unitBits = 8 * (context.addressUnit || 1);
+		// size of a stack slot in addresses: one word for a word addressed memory, otherwise a pointer
+		this.slot = context.addressUnit > 1 ? 1 : this.addressBits / 8;
 	}
 
 	/**
@@ -272,7 +288,8 @@ export default class SSA {
 		const overlap = () => {
 			const xs = x.offset;
 			const ys = y.offset;
-			return xs < ys + BigInt(Math.max(b.bits, 8) / 8) && ys < xs + BigInt(Math.max(a.bits, 8) / 8);
+			const size = bits => BigInt(Math.ceil(Math.max(bits, this.unitBits) / this.unitBits));
+			return xs < ys + size(b.bits) && ys < xs + size(a.bits);
 		};
 		if (!x.base && !y.base) {
 			return overlap();
@@ -315,7 +332,7 @@ export default class SSA {
 			this.simplify();
 		}
 		// the stack slots which become variables need their own versions.
-		this.locals = new StackVariables(this, roots, this.sp, this.slot * 8, this.stackArgs).run();
+		this.locals = new StackVariables(this, roots, this.sp, this.addressBits, this.stackArgs).run();
 		if (this.locals.promoted.size + this.locals.named.size > 0) {
 			this.construct();
 			this.simplify();
@@ -500,8 +517,10 @@ export default class SSA {
 
 	/**
 	 * Variables still used after the simplifications, i.e. the stack ones and the
-	 * temporaries (which are not registers): [{ name, bits, size }]
-	 * sorted by name; size is set for the arrays (objects known only by their address).
+	 * temporaries (which are not registers): [{ name, bits, size }]; size is set for the
+	 * arrays (objects known only by their address). The stack variables come first, sorted
+	 * by their offset (the ones of an aligned stack pointer after the others, by anchor),
+	 * then the temporaries sorted by name.
 	 */
 	variables() {
 		const names = new Set();
@@ -545,10 +564,20 @@ export default class SSA {
 		const named = Array.from(this.locals.named).map(([name, v]) => ({ name, bits: v.bits, size: v.size }));
 		const stack = promoted.concat(named);
 		stack.forEach(v => temporaries.delete(v.name));
+		const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+		const order = (a, b) => {
+			const x = this.locals.at.get(a.name);
+			const y = this.locals.at.get(b.name);
+			if (!x || !y) {
+				// the temporaries after the stack variables
+				return compare(!x, !y) || compare(a.name, b.name);
+			}
+			return compare(x.anchor !== null, y.anchor !== null) || compare(x.anchor || '', y.anchor || '') || compare(x.off, y.off) || compare(a.name, b.name);
+		};
 		return stack
 			.concat(Array.from(temporaries).map(([name, bits]) => ({ name, bits, size: null })))
 			.filter(v => names.has(v.name) && !this.printer.params.has(v.name))
-			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+			.sort(order);
 	}
 
 	simplify() {
@@ -581,7 +610,7 @@ export default class SSA {
 				// latest store of each slot before the call
 				const found = new Map();
 				const blocked = new Set();
-				const slotBits = Number(slot) * 8;
+				const slotBits = Number(slot) * this.unitBits;
 				for (let k = c - 1; k >= 0; k--) {
 					const s = stmts[k];
 					if (s.kind === 'call' || s.kind === 'effect') {
@@ -592,7 +621,7 @@ export default class SSA {
 					}
 					const d = decompose(s.key);
 					const delta = d.offset - sp.offset;
-					const bits = s.bits || 8;
+					const bits = s.bits || this.unitBits;
 					if (this.isRelativeTo(s.key, sp) && delta >= 0n && delta % slot === 0n && bits === slotBits) {
 						const index = Number(delta / slot);
 						if (index < 16 && !found.has(index) && !blocked.has(index)) {
@@ -656,6 +685,31 @@ export default class SSA {
 	isRelativeTo(address, { base }) {
 		const d = decompose(address);
 		return (!d.base && !base) || (!!d.base && !!base && Fold.equal(d.base, base));
+	}
+
+	/**
+	 * The targets of the calls without a known callee, with the variables replaced by
+	 * their definitions: Map offset of the call => target.
+	 */
+	callTargets() {
+		const resolve = e => {
+			// the definitions are followed only for a few copies
+			for (let i = 0; i < 8 && isVar(e); i++) {
+				const def = this.defs.get(key(e.name, e.ver));
+				if (!def || def.kind !== 'assign') {
+					return e;
+				}
+				e = def.x;
+			}
+			return e;
+		};
+		const targets = new Map();
+		this.blocks.forEach(b => b.stmts.forEach(s => {
+			if (s.kind === 'call' && !s.name && s.target && s.op) {
+				targets.set(s.op.offset, resolve(s.target));
+			}
+		}));
+		return targets;
 	}
 
 	/**
@@ -1232,6 +1286,10 @@ export default class SSA {
 	safeAcross(from, i, to, j, e) {
 		if (!this.reachable.has(to)) {
 			return false;
+		}
+		if (isEntryOnly(e)) {
+			// the arguments never change (i.e. one used in a loop)
+			return true;
 		}
 		const region = this.between(from, to);
 		if (!region) {

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /**
- * Natives used by the experimental RzIL decompiler (jsdec.il).
+ * Natives used by the RzIL decompiler (jsdec.il).
  *
  * This file is not compiled on its own: it is included by jsdec-rizin.c and
  * uses its helpers (RIZIN_NATIVE, js_set_ut64, js_set_string, ...).
@@ -582,6 +582,11 @@ static void js_il_set_reg_role(JSContext *ctx, RzCore *core, JSValue object, con
  */
 RIZIN_NATIVE(il_context) {
 	RIZIN_CHECK_ARGC(0);
+	const RzAnalysisPlugin *plugin = rz_analysis_plugin_current(core->analysis);
+	if (!plugin || !plugin->il_config) {
+		// the architecture has no RzIL
+		return JS_NULL;
+	}
 	RzAnalysisILContext *ilctx = rz_analysis_il_context_resolve(core->analysis);
 	if (!ilctx) {
 		return JS_NULL;
@@ -684,6 +689,9 @@ static RzCallable *callable_from_types(RzAnalysis *analysis, RzAnalysisFunction 
 /* ------------------------------------------------------------------------- */
 
 static RzAnalysisVar *signature_find_var(RzAnalysisFunction *fcn, const char *name) {
+	if (!fcn) {
+		return NULL;
+	}
 	void **it;
 	rz_pvector_foreach (&fcn->vars, it) {
 		RzAnalysisVar *var = *it;
@@ -793,9 +801,10 @@ static RzCallable *callable_from_debug_info(RzAnalysis *analysis, RzAnalysisFunc
 }
 
 /**
- * Returns the declaration of the function at the current offset as { ret?, known, variadic,
- * args: [argument] } or null; known is true when it comes from the debug data or the types
- * database, and ret is missing when the returned type is unknown.
+ * Returns the declaration of the function at the current offset as { ret?, ret_bits, known,
+ * variadic, args: [argument] } or null; known is true when it comes from the debug data or
+ * the types database, ret is missing when the returned type is unknown and ret_bits is the
+ * size of the returned integer or pointer (0 when it is something else).
  */
 RIZIN_NATIVE(il_signature) {
 	RIZIN_CHECK_ARGC(0);
@@ -821,6 +830,10 @@ RIZIN_NATIVE(il_signature) {
 	if (ret) {
 		js_set_string(ctx, object, "ret", ret);
 		free(ret);
+		bool is_signed = false;
+		bool is_pointer = false;
+		bool scalar = signature_is_scalar(typedb, callable->ret, &is_signed, &is_pointer);
+		js_il_set_u32(ctx, object, "ret_bits", scalar ? signature_type_size(typedb, callable->ret, true) : 0);
 	} else if (has_debug_info) {
 		// DWARF has no type for the functions which return nothing.
 		js_set_string(ctx, object, "ret", "void");
@@ -859,39 +872,19 @@ RIZIN_NATIVE(il_signature) {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Returns { name, nargs, known, exact, variadic, noreturn, args, ret } of the function at
- * the address, or null; nargs is -1 when it is unknown, known is true when the type comes
- * from the types database and exact also when it comes from the debug data (otherwise it is
- * derived from the analysis); args are the ones of js_il_argument and ret is { is_void,
- * is_pointer, bits }, where bits is 0 when the type is unknown.
+ * Builds the object of il_callee from the type of a function; fcn is the analyzed function,
+ * or NULL when only its name is known, and callable is freed.
  */
-RIZIN_NATIVE(il_callee) {
-	RIZIN_CHECK_ARGC(1);
-	ut64 addr = 0;
-	if (!js_to_ut64(ctx, argv[0], &addr)) {
-		return JS_EXCEPTION;
-	}
-	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
-	if (!fcn) {
-		return JS_NULL;
-	}
+static JSValue js_il_callee_object(JSContext *ctx, RzCore *core, RzAnalysisFunction *fcn, const char *name, RzCallable *callable, bool has_debug_info, bool exact, bool noreturn) {
 	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	JSValue object = JS_NewObject(ctx);
-	js_set_string(ctx, object, "name", fcn->name);
-	// a type derived from the analysis without arguments says nothing (i.e. imports), so
-	// the count stays unknown.
-	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
-	bool has_debug_info = !!callable;
-	if (!callable) {
-		callable = callable_from_types(core->analysis, fcn);
-	}
-	bool exact = !!callable;
-	if (!callable) {
-		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	if (name) {
+		js_set_string(ctx, object, "name", name);
+	} else {
+		JS_SetPropertyStr(ctx, object, "name", JS_NULL);
 	}
 	int nargs = -1;
 	bool variadic = false;
-	bool noreturn = fcn->is_noreturn;
 	JSValue args = JS_NewArray(ctx);
 	JSValue ret = JS_NewObject(ctx);
 	if (callable) {
@@ -926,6 +919,78 @@ RIZIN_NATIVE(il_callee) {
 	return object;
 }
 
+// the object of il_callee of the function at the address, or null.
+static JSValue il_callee_at(JSContext *ctx, RzCore *core, ut64 addr) {
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+	if (!fcn) {
+		return JS_NULL;
+	}
+	// a type derived from the analysis without arguments says nothing (i.e. imports), so
+	// the count stays unknown.
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	bool has_debug_info = !!callable;
+	if (!callable) {
+		callable = callable_from_types(core->analysis, fcn);
+	}
+	bool exact = !!callable;
+	if (!callable) {
+		callable = rz_analysis_function_derive_type(core->analysis, fcn);
+	}
+	return js_il_callee_object(ctx, core, fcn, fcn->name, callable, has_debug_info, exact, fcn->is_noreturn);
+}
+
+/**
+ * Returns { name, nargs, known, exact, variadic, noreturn, args, ret } of the function at
+ * the address, or null; nargs is -1 when it is unknown, known is true when the type comes
+ * from the types database and exact also when it comes from the debug data (otherwise it is
+ * derived from the analysis); args are the ones of js_il_argument and ret is { is_void,
+ * is_pointer, bits }, where bits is 0 when the type is unknown.
+ */
+RIZIN_NATIVE(il_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	return il_callee_at(ctx, core, addr);
+}
+
+/**
+ * Returns what il_callee returns for the function whose address the loader writes at the
+ * address (i.e. a GOT entry), from the type of its import, or null when it is unknown; the
+ * name is null, as the function is called through the relocated pointer.
+ */
+RIZIN_NATIVE(il_reloc_callee) {
+	RIZIN_CHECK_ARGC(1);
+	ut64 addr = 0;
+	if (!js_to_ut64(ctx, argv[0], &addr)) {
+		return JS_EXCEPTION;
+	}
+	RzBinReloc *reloc = rz_core_getreloc(core, addr, 1);
+	if (!reloc || reloc->vaddr != addr || reloc->addend) {
+		return JS_NULL;
+	}
+	if (reloc->symbol && !reloc->import) {
+		// a function of the binary (i.e. a global GOT entry of a defined symbol)
+		JSValue object = il_callee_at(ctx, core, rz_bin_object_addr_with_base(rz_bin_cur_object(core->bin), reloc->symbol->vaddr));
+		if (JS_IsObject(object)) {
+			JS_SetPropertyStr(ctx, object, "name", JS_NULL);
+		}
+		return object;
+	}
+	if (!reloc->import || RZ_STR_ISEMPTY(reloc->import->name)) {
+		return JS_NULL;
+	}
+	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	char *name = rz_analysis_function_name_guess(typedb, reloc->import->name);
+	RzCallable *callable = name ? rz_type_func_get(typedb, name) : NULL;
+	free(name);
+	if (!callable) {
+		return JS_NULL;
+	}
+	return js_il_callee_object(ctx, core, NULL, NULL, rz_type_callable_clone(callable), false, true, false);
+}
+
 /**
  * True when the memory is read only: the permissions of the section are used
  * when the binary has sections, because the maps of the writable segments can
@@ -954,8 +1019,42 @@ static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 }
 
 /**
+ * True when the memory is a local entry of a MIPS GOT: by the ABI, the local entries have no
+ * relocation and hold what the linker wrote (i.e. the pages of the data), which is only
+ * rebased with the image, while rizin gives each global entry a R_MIPS_GLOB_DAT. The GOT is
+ * the .got section, or the one that rizin defines for an object (the map mips.got, see
+ * librz/bin/format/elf/elf_mips_got.c). Other architectures are left out: an entry without
+ * a relocation in rizin can have one that rizin does not support.
+ */
+static bool il_is_got_constant(RzCore *core, ut64 addr, ut64 size) {
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	const RzBinInfo *info = obj ? rz_bin_object_get_info(obj) : NULL;
+	if (!info || !info->arch || strcmp(info->arch, "mips") || addr > UT64_MAX - (size - 1)) {
+		return false;
+	}
+	ut64 start = 0;
+	ut64 length = 0;
+	RzBinSection *section = rz_bin_get_section_at(obj, addr, true);
+	RzBinMap *map = NULL;
+	if (section && !section->is_segment && section->name && !strcmp(section->name, ".got")) {
+		start = section->vaddr;
+		length = section->vsize;
+	} else if ((map = rz_bin_object_get_map_at(obj, addr, true)) && map->name && !strcmp(map->name, "mips.got")) {
+		start = map->vaddr;
+		length = map->vsize;
+	} else {
+		return false;
+	}
+	if (addr < start || length < size || addr - start > length - size) {
+		return false;
+	}
+	return !rz_core_getreloc(core, addr, size);
+}
+
+/**
  * Returns the value (BigInt) at the address when its memory is mapped and not
- * writable (i.e. literal pools, constant data), otherwise null; size is in bytes.
+ * writable (i.e. literal pools, constant data) or is a local entry of a MIPS GOT,
+ * otherwise null; size is in bytes.
  */
 RIZIN_NATIVE(il_read_constant) {
 	RIZIN_CHECK_ARGC(2);
@@ -966,7 +1065,7 @@ RIZIN_NATIVE(il_read_constant) {
 	} else if (size != 1 && size != 2 && size != 4 && size != 8) {
 		return JS_NULL;
 	}
-	if (!il_is_constant_memory(core, addr, size)) {
+	if (!il_is_constant_memory(core, addr, size) && !il_is_got_constant(core, addr, size)) {
 		return JS_NULL;
 	}
 	ut8 buffer[8] = { 0 };

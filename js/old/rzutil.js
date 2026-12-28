@@ -5,8 +5,6 @@ import JSONex from './JSONex.js';
 import libdec from './libdec.js';
 
 export default (function() {
-	var __line_cnt = 0;
-
 	function jsdec_sanitize(enable, evar, oldstatus, newstatus) {
 		rizin.config_set(evar, enable ? newstatus : oldstatus);
 	}
@@ -27,7 +25,7 @@ export default (function() {
 		"--xrefs": "shows also instruction xrefs in the pseudo code",
 		"--highlight-current": "highlights the current address.",
 		"--as-comment": "the decompiled code is returned to r2 as comment (via CCu)",
-		"--as-code-line": "the decompiled code is returned to r2 as 'file:line code' (via CL)",
+		"--as-code-line": "the decompiled code is returned as comments ('func:line:code')",
 		"--as-json": "the decompiled code lines are returned as JSON",
 		"--annotation": "the decompiled code lines are returned with the annotation format"
 	};
@@ -130,13 +128,6 @@ export default (function() {
 					return;
 				}
 				rizin.set_comment(offset, comment);
-			};
-			o.add_code_line = function(comment, offset) {
-				if (comment.trim().length < 1) {
-					return;
-				}
-				var line = __line_cnt++;
-				rizin.append_comment(offset, 'jsdec.c:' + line + ' ' + comment.replace(/\n/g, '; ') + ';');
 			};
 
 			if (o.extra.ascomment || o.extra.ascodeline) {

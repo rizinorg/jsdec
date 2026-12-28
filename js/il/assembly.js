@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
- * Side by side view of the assembly and of the pseudo code (pdda, jsdec.asm).
+ * Side by side view of the assembly and of the pseudo code (pdda).
  *
  * The lines of code contain marks, which are tokens without text that tell the
  * instructions they come from; layout() moves them to the left column.
@@ -38,9 +38,10 @@ class Assembly {
 		return op && !op.synthetic ? tok(K.mark, op.offset.toString()) : null;
 	}
 
-	// adds the mark to the first line of the code of an instruction.
+	// adds the mark to the lines of the code of an instruction (layout() shows it only once).
 	lines(op, lines) {
-		return lines.map((line, i) => (i === 0 ? cat(this.mark(op), line) : line));
+		const mark = this.mark(op);
+		return mark ? lines.map(line => cat(mark, line)) : lines;
 	}
 
 	/**

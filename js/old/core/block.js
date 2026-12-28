@@ -90,11 +90,6 @@ export default function _block(bounds) {
 			this.instructions[i].ascomment();
 		}
 	};
-	this.ascodeline = function() {
-		for (var i = 0; i < this.instructions.length; i++) {
-			this.instructions[i].ascodeline();
-		}
-	};
 	this.hasPrintables = function() {
 		for (var i = 0; i < this.instructions.length; i++) {
 			if (this.instructions[i].valid && this.instructions[i].code) {

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
  * Declaration of the function: its returned type and its arguments, from the debug
@@ -35,6 +35,8 @@ export default class Signature {
 	constructor(info, used, regs, rules) {
 		this.known = !!info && info.known;
 		this.ret = info && info.ret ? info.ret : null;
+		// size of the returned integer or pointer, 0 when it is unknown
+		this.retBits = info && info.ret_bits ? info.ret_bits : 0;
 		this.variadic = !!info && info.variadic;
 		const names = new Set(used);
 		let isKnown = true;

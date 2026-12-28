@@ -1,0 +1,935 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/rizinorg/jsdec/blob/dev/doc/mlil.schema.json",
+	"title": "jsdec medium level IL (pddj), version 1",
+	"description": "See doc/mlil.md.",
+	"oneOf": [
+		{
+			"$ref": "#/$defs/function"
+		},
+		{
+			"$ref": "#/$defs/failure"
+		}
+	],
+	"$defs": {
+		"address": {
+			"type": "string",
+			"pattern": "^0x[0-9a-f]+$"
+		},
+		"failure": {
+			"type": "object",
+			"required": [
+				"format",
+				"version",
+				"errors"
+			],
+			"properties": {
+				"format": {
+					"const": "jsdec-mlil"
+				},
+				"version": {
+					"const": 1
+				},
+				"errors": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"function": {
+			"type": "object",
+			"required": [
+				"format",
+				"version",
+				"ssa",
+				"arch",
+				"bits",
+				"endian",
+				"name",
+				"address",
+				"declaration",
+				"cc",
+				"variables",
+				"entry",
+				"blocks",
+				"ast"
+			],
+			"properties": {
+				"format": {
+					"const": "jsdec-mlil"
+				},
+				"version": {
+					"const": 1
+				},
+				"ssa": {
+					"type": "boolean"
+				},
+				"arch": {
+					"type": "string"
+				},
+				"bits": {
+					"type": "integer"
+				},
+				"endian": {
+					"enum": [
+						"little",
+						"big"
+					]
+				},
+				"name": {
+					"type": "string"
+				},
+				"address": {
+					"$ref": "#/$defs/address"
+				},
+				"declaration": {
+					"$ref": "#/$defs/declaration"
+				},
+				"cc": {
+					"$ref": "#/$defs/cc"
+				},
+				"variables": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/variable"
+					}
+				},
+				"entry": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"blocks": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/block"
+					}
+				},
+				"ast": {
+					"$ref": "#/$defs/ast"
+				}
+			},
+			"additionalProperties": false
+		},
+		"declaration": {
+			"type": "object",
+			"required": [
+				"ret",
+				"ret_bits",
+				"variadic",
+				"known",
+				"args",
+				"text"
+			],
+			"properties": {
+				"ret": {
+					"type": "string"
+				},
+				"ret_bits": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"variadic": {
+					"type": "boolean"
+				},
+				"known": {
+					"type": "boolean"
+				},
+				"args": {
+					"type": "array",
+					"items": {
+						"type": "integer",
+						"minimum": 0
+					}
+				},
+				"text": {
+					"type": "string"
+				}
+			},
+			"additionalProperties": false
+		},
+		"cc": {
+			"type": "object",
+			"required": [
+				"name",
+				"args",
+				"ret",
+				"results",
+				"stack_args"
+			],
+			"properties": {
+				"name": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"args": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"ret": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"results": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"stack_args": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		},
+		"variable": {
+			"type": "object",
+			"required": [
+				"id",
+				"name",
+				"kind",
+				"bits"
+			],
+			"properties": {
+				"id": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"name": {
+					"type": "string"
+				},
+				"kind": {
+					"enum": [
+						"argument",
+						"register",
+						"local",
+						"temp"
+					]
+				},
+				"bits": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"signed": {
+					"type": "boolean"
+				},
+				"type": {
+					"type": "string"
+				},
+				"reg": {
+					"type": "string"
+				},
+				"stack": {
+					"type": "integer"
+				},
+				"anchor": {
+					"type": "string"
+				},
+				"size": {
+					"type": "integer",
+					"minimum": 0
+				}
+			},
+			"additionalProperties": false
+		},
+		"defined": {
+			"type": "object",
+			"required": [
+				"var"
+			],
+			"properties": {
+				"var": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"ver": {
+					"type": "integer",
+					"minimum": 0
+				}
+			},
+			"additionalProperties": false
+		},
+		"expr": {
+			"type": "object",
+			"required": [
+				"op"
+			],
+			"properties": {
+				"op": {
+					"type": "string"
+				}
+			},
+			"if": {
+				"properties": {
+					"op": {
+						"const": "bitv"
+					}
+				}
+			},
+			"then": {
+				"$ref": "#/$defs/constant"
+			},
+			"else": {
+				"properties": {
+					"op": {
+						"type": "string"
+					},
+					"x": {
+						"$ref": "#/$defs/expr"
+					},
+					"y": {
+						"$ref": "#/$defs/expr"
+					},
+					"z": {
+						"$ref": "#/$defs/expr"
+					},
+					"cond": {
+						"$ref": "#/$defs/expr"
+					},
+					"key": {
+						"$ref": "#/$defs/expr"
+					},
+					"value": {
+						"$ref": "#/$defs/expr"
+					},
+					"fill": {
+						"$ref": "#/$defs/expr"
+					},
+					"body": {
+						"$ref": "#/$defs/expr"
+					},
+					"dst": {
+						"$ref": "#/$defs/expr"
+					},
+					"t": {
+						"$ref": "#/$defs/expr"
+					},
+					"f": {
+						"$ref": "#/$defs/expr"
+					},
+					"data": {
+						"$ref": "#/$defs/expr"
+					},
+					"ctrl": {
+						"$ref": "#/$defs/expr"
+					},
+					"list": {
+						"type": "array",
+						"items": {
+							"$ref": "#/$defs/expr"
+						}
+					},
+					"name": {
+						"type": "string"
+					},
+					"id": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"ver": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"bits": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"when": {
+						"type": "array",
+						"items": {
+							"enum": [
+								"less",
+								"equal",
+								"greater",
+								"unordered"
+							]
+						}
+					}
+				}
+			}
+		},
+		"constant": {
+			"type": "object",
+			"required": [
+				"op",
+				"bits",
+				"value",
+				"signed",
+				"kind"
+			],
+			"properties": {
+				"op": {
+					"const": "bitv"
+				},
+				"bits": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"value": {
+					"type": "string"
+				},
+				"signed": {
+					"type": "boolean"
+				},
+				"kind": {
+					"enum": [
+						"int",
+						"float"
+					]
+				},
+				"raw": {
+					"$ref": "#/$defs/address"
+				}
+			},
+			"additionalProperties": false
+		},
+		"exprOrNull": {
+			"oneOf": [
+				{
+					"$ref": "#/$defs/expr"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"where": {
+			"properties": {
+				"address": {
+					"$ref": "#/$defs/address"
+				},
+				"text": {
+					"type": "string"
+				}
+			}
+		},
+		"stmt": {
+			"type": "object",
+			"required": [
+				"kind"
+			],
+			"allOf": [
+				{
+					"$ref": "#/$defs/where"
+				}
+			],
+			"oneOf": [
+				{
+					"required": [
+						"dst",
+						"x",
+						"bits"
+					],
+					"properties": {
+						"kind": {
+							"const": "assign"
+						},
+						"dst": {
+							"$ref": "#/$defs/defined"
+						},
+						"x": {
+							"$ref": "#/$defs/expr"
+						},
+						"bits": {
+							"type": "integer",
+							"minimum": 0
+						}
+					}
+				},
+				{
+					"required": [
+						"key",
+						"value",
+						"bits"
+					],
+					"properties": {
+						"kind": {
+							"const": "store"
+						},
+						"key": {
+							"$ref": "#/$defs/expr"
+						},
+						"value": {
+							"$ref": "#/$defs/expr"
+						},
+						"bits": {
+							"type": "integer",
+							"minimum": 0
+						}
+					}
+				},
+				{
+					"required": [
+						"target",
+						"name",
+						"args",
+						"result",
+						"clobbers"
+					],
+					"properties": {
+						"kind": {
+							"const": "call"
+						},
+						"target": {
+							"$ref": "#/$defs/exprOrNull"
+						},
+						"name": {
+							"type": [
+								"string",
+								"null"
+							]
+						},
+						"args": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/expr"
+							}
+						},
+						"result": {
+							"oneOf": [
+								{
+									"$ref": "#/$defs/defined"
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"clobbers": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/defined"
+							}
+						}
+					}
+				},
+				{
+					"required": [
+						"il"
+					],
+					"properties": {
+						"kind": {
+							"const": "effect"
+						},
+						"il": {
+							"$ref": "#/$defs/exprOrNull"
+						},
+						"cond": {
+							"$ref": "#/$defs/expr"
+						},
+						"uses": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/expr"
+							}
+						},
+						"defs": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/defined"
+							}
+						}
+					}
+				}
+			]
+		},
+		"term": {
+			"type": "object",
+			"required": [
+				"kind"
+			],
+			"allOf": [
+				{
+					"$ref": "#/$defs/where"
+				}
+			],
+			"oneOf": [
+				{
+					"properties": {
+						"kind": {
+							"enum": [
+								"jump",
+								"end"
+							]
+						}
+					}
+				},
+				{
+					"required": [
+						"cond"
+					],
+					"properties": {
+						"kind": {
+							"const": "branch"
+						},
+						"cond": {
+							"$ref": "#/$defs/exprOrNull"
+						}
+					}
+				},
+				{
+					"required": [
+						"x"
+					],
+					"properties": {
+						"kind": {
+							"const": "return"
+						},
+						"x": {
+							"$ref": "#/$defs/exprOrNull"
+						},
+						"outputs": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/expr"
+							}
+						}
+					}
+				},
+				{
+					"required": [
+						"target"
+					],
+					"properties": {
+						"kind": {
+							"const": "tail"
+						},
+						"target": {
+							"$ref": "#/$defs/expr"
+						}
+					}
+				},
+				{
+					"required": [
+						"x"
+					],
+					"properties": {
+						"kind": {
+							"const": "goto"
+						},
+						"x": {
+							"$ref": "#/$defs/expr"
+						}
+					}
+				},
+				{
+					"required": [
+						"x"
+					],
+					"properties": {
+						"kind": {
+							"const": "switch"
+						},
+						"x": {
+							"$ref": "#/$defs/expr"
+						},
+						"guard": {
+							"$ref": "#/$defs/expr"
+						},
+						"cases": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"required": [
+									"value",
+									"block",
+									"address"
+								],
+								"properties": {
+									"value": {
+										"$ref": "#/$defs/address"
+									},
+									"block": {
+										"type": [
+											"integer",
+											"null"
+										],
+										"minimum": 0
+									},
+									"address": {
+										"$ref": "#/$defs/address"
+									}
+								},
+								"additionalProperties": false
+							}
+						}
+					}
+				}
+			]
+		},
+		"succ": {
+			"type": "object",
+			"required": [
+				"id",
+				"kind"
+			],
+			"properties": {
+				"id": {
+					"type": [
+						"integer",
+						"null"
+					],
+					"minimum": 0
+				},
+				"kind": {
+					"enum": [
+						"jump",
+						"fail",
+						"case"
+					]
+				},
+				"value": {
+					"$ref": "#/$defs/address"
+				},
+				"address": {
+					"$ref": "#/$defs/address"
+				}
+			},
+			"additionalProperties": false
+		},
+		"phi": {
+			"type": "object",
+			"required": [
+				"dst",
+				"args"
+			],
+			"properties": {
+				"dst": {
+					"$ref": "#/$defs/defined"
+				},
+				"args": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"required": [
+							"block",
+							"ver"
+						],
+						"properties": {
+							"block": {
+								"type": [
+									"integer",
+									"null"
+								],
+								"minimum": 0
+							},
+							"ver": {
+								"type": "integer",
+								"minimum": 0
+							}
+						},
+						"additionalProperties": false
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"block": {
+			"type": "object",
+			"required": [
+				"id",
+				"address",
+				"stmts",
+				"term",
+				"succs"
+			],
+			"properties": {
+				"id": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"address": {
+					"oneOf": [
+						{
+							"$ref": "#/$defs/address"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"phis": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/phi"
+					}
+				},
+				"stmts": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/stmt"
+					}
+				},
+				"term": {
+					"$ref": "#/$defs/term"
+				},
+				"succs": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/succ"
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"ast": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/node"
+			}
+		},
+		"node": {
+			"type": "object",
+			"required": [
+				"type"
+			],
+			"oneOf": [
+				{
+					"required": [
+						"name"
+					],
+					"properties": {
+						"type": {
+							"const": "label"
+						},
+						"name": {
+							"type": "string"
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"required": [
+						"block",
+						"stmts"
+					],
+					"properties": {
+						"type": {
+							"const": "block"
+						},
+						"block": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"stmts": {
+							"type": "array",
+							"items": {
+								"$ref": "#/$defs/code"
+							}
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"required": [
+						"cond",
+						"text",
+						"then",
+						"else"
+					],
+					"properties": {
+						"type": {
+							"const": "if"
+						},
+						"cond": {
+							"$ref": "#/$defs/exprOrNull"
+						},
+						"text": {
+							"type": "string"
+						},
+						"then": {
+							"$ref": "#/$defs/ast"
+						},
+						"else": {
+							"$ref": "#/$defs/ast"
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"required": [
+						"cond",
+						"text",
+						"body"
+					],
+					"properties": {
+						"type": {
+							"enum": [
+								"while",
+								"doWhile"
+							]
+						},
+						"cond": {
+							"$ref": "#/$defs/exprOrNull"
+						},
+						"text": {
+							"type": "string"
+						},
+						"body": {
+							"$ref": "#/$defs/ast"
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"required": [
+						"body"
+					],
+					"properties": {
+						"type": {
+							"const": "loop"
+						},
+						"body": {
+							"$ref": "#/$defs/ast"
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"required": [
+						"label"
+					],
+					"properties": {
+						"type": {
+							"const": "goto"
+						},
+						"label": {
+							"type": "string"
+						}
+					},
+					"additionalProperties": false
+				},
+				{
+					"properties": {
+						"type": {
+							"enum": [
+								"break",
+								"continue",
+								"return"
+							]
+						}
+					},
+					"additionalProperties": false
+				}
+			]
+		},
+		"code": {
+			"oneOf": [
+				{
+					"$ref": "#/$defs/stmt"
+				},
+				{
+					"$ref": "#/$defs/term"
+				}
+			]
+		}
+	}
+}

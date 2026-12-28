@@ -94,7 +94,7 @@ static jsdec_t *jsdec_create(ExecContext *ec, const char *arg) {
 	JS_SetPropertyStr(ctx, global, "console", console);
 	JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
 
-	jsdec_rizin_register(ctx, global, true);
+	jsdec_rizin_register(ctx, global);
 
 	JSValue process = JS_NewObject(ctx);
 	JS_SetPropertyStr(ctx, global, "process", process);
@@ -135,28 +135,21 @@ static const RzCmdDescHelp pdd_usage = {
 	.summary = "Core plugin for jsdec",
 };
 
-// static_description_no_args(cmd_pdd_star,"decompiled code is returned to rizin as comment (via CCu)");
 static_description_no_args(pdd, "decompile current function");
-static_description_no_args(pddt, "lists the supported architectures");
-static_description_no_args(pddc, "decompiled code is returned to rizin as 'file:line code' (via CL)");
+static_description_no_args(pddc, "decompiled code is returned as comments ('func:line:code')");
 static_description_no_args(pdda, "decompile current function with side assembly");
-static_description_no_args(pddb, "decompile current function but show only scopes");
-static_description_no_args(pddo, "decompile current function side by side with offsets");
 static_description_no_args(pddj, "decompile current function as json");
 static_description_no_args(pddA, "decompile current function with annotation output");
 static_description_no_args(pddf, "decompile all functions");
 static_description_no_args(pddi, "generate issue data");
 
 command_handler(pdd, NULL);
-command_handler(pddt, "--architectures");
 command_handler(pdda, "--assembly");
 command_handler(pddA, "--annotation");
-command_handler(pddb, "--blocks");
 command_handler(pddc, "--as-code-line");
 command_handler(pddf, "--all-functions");
 command_handler(pddi, "--issue");
 command_handler(pddj, "--as-json");
-command_handler(pddo, "--offsets");
 
 static bool rz_cmd_pdd_init(RzCore *core, void **user) {
 	(void)user;
@@ -175,15 +168,12 @@ static bool rz_cmd_pdd_init(RzCore *core, void **user) {
 		return false;
 	}
 
-	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddt);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pdda);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddA);
-	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddb);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddc);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddf);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddi);
 	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddj);
-	rz_cmd_desc_argv_new_warn(rcmd, pdd, pddo);
 
 	return true;
 }

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Giovanni Dante Grazioli <deroad@kumo.xn--q9jyb4c>
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: LGPL-3.0-only
 
 /*
  * Architecture specific rules, applied to the RzIL of each instruction before
@@ -20,21 +20,26 @@
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
- *   call(info, isSet, il) => { args, hidden, variadic, result, clobbers? } of a call to the function described
+ *   call(info, isSet, il) => { args, hidden, variadic, stack?, result, clobbers? } of a call to the function described
  *                  by info (rizin.il_callee or null), only when the calling convention of rizin is
  *                  not enough: args are { regs: [low, high?] } or { stack: offset from sp }, hidden
  *                  the other registers set for the call, variadic the offset of the variable
- *                  arguments on the stack (or null) and result the registers which can have the
+ *                  arguments on the stack (or null), stack, when present, { offset, count, min } of the
+ *                  arguments stored on the stack before the call (count is -1 when it is variable,
+ *                  then at least min), and result the registers which can have the
  *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
  *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
  *   clobbers => the registers changed by a call which are not in the calling convention
- *   returned(reg, isPointer) => the register of the returned value
+ *   returned(reg, isPointer, bits) => the register of the returned value, from the one of the calling
+ *                                     convention and the type (bits is 0 when its size is unknown)
  *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
  *                       the caller of this one
  *   inlineCall(target, address) => the effect of the called function, which replaces the call at
  *                                  the address, or null
  *   isCallData(il) => true when the instruction after a call is data for the called function
+ *   codeTarget(e) => the address where a call or a jump to the expression e goes, when it is
+ *                    not e itself (i.e. without the ISA bit of microMIPS, which the jump clears)
  *   harvard => true when the data memory is not the memory of the code (i.e. the one of the
  *              binary): the loads of constant addresses are never read from the binary
  *   analysisJumps => true when the direct jumps and calls go to the target found by the
@@ -46,9 +51,17 @@
  *   system(name) => true when a register controls the CPU (i.e. it disables the
  *                   interrupts): its writes are never removed
  *   registers => [{ name, bits }] registers which exist only here (i.e. the flags of
- *                a status register, when the rules split it)
+ *                a status register, when the rules split it), or the new width of a
+ *                register of the context (when the rules rewrite its values)
  *   entry => { status, values: [{ name, x }] } the values of these registers at the start
- *            of a function, used when it reads the whole register (status)
+ *            of a function, used when it reads the whole register (status) or always, when
+ *            there is no status; or a list of them; or a function of the address of the
+ *            function (a BigInt) which returns them
+ *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
+ *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
+ *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
+ *             pointers when they are wider than the RzIL addresses); the accesses are
+ *             rewritten to use the data addresses (see units)
  * Everything else is generic and must not be added here.
  */
 
@@ -61,6 +74,7 @@ import SUPERH from './arch.sh.js';
 import HEXAGON from './arch.hexagon.js';
 import SPARC from './arch.sparc.js';
 import V850 from './arch.v850.js';
+import V810 from './arch.v810.js';
 import TRICORE from './arch.tricore.js';
 import M68K from './arch.m68k.js';
 import XTENSA from './arch.xtensa.js';
@@ -68,6 +82,10 @@ import GB from './arch.gb.js';
 import AVR from './arch.avr.js';
 import H8300 from './arch.h8300.js';
 import PIC from './arch.pic.js';
+import MSP430 from './arch.msp430.js';
+import TMS320 from './arch.tms320.js';
+import MIPS from './arch.mips.js';
+import C166 from './arch.c166.js';
 import Fold from './fold.js';
 
 /* ---- expression helpers ---- */
@@ -161,7 +179,7 @@ const HELPERS = {
 function rulesOf(arch, bits) {
 	switch (arch) {
 		case 'x86':
-			return X86(HELPERS);
+			return X86(HELPERS, bits, rizin.cc_default());
 		case 'arm':
 			return bits === 64 ? ARM64(HELPERS) : ARM(HELPERS);
 		case 'riscv':
@@ -172,6 +190,8 @@ function rulesOf(arch, bits) {
 			return SPARC(HELPERS, bits);
 		case 'v850':
 			return V850(HELPERS);
+		case 'v810':
+			return V810(HELPERS);
 		case 'tricore':
 			return TRICORE(HELPERS);
 		case 'm68k':
@@ -186,8 +206,16 @@ function rulesOf(arch, bits) {
 			return AVR(HELPERS);
 		case 'h8300':
 			return H8300(HELPERS);
+		case 'msp430':
+			return MSP430(HELPERS);
 		case 'pic':
 			return PIC(HELPERS, rizin.config_string('asm.cpu'));
+		case 'mips':
+			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')), rizin.config_bool('jsdec.il.mips.t9.entry'));
+		case 'tms320':
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'));
+		case 'c166':
+			return C166(HELPERS);
 		case 'sh':
 			return SUPERH(HELPERS, rizin.config_bool('jsdec.il.sh.fixed.bank'));
 		default:
@@ -247,6 +275,82 @@ function rewrite(e, fn) {
 	return n;
 }
 
+/**
+ * Rewrites the accesses of a word addressed memory: a byte address a * unit becomes the
+ * data address a, truncated to its bits and zero extended to the width of the RzIL
+ * addresses; the access is marked with the unit (the constant loads read unit * address).
+ * The addresses which are not a multiple of the unit are kept.
+ */
+function units(e, memory) {
+	const unit = BigInt(memory.unit);
+	const bits = memory.bits;
+	const isZeroFill = x => !x.fill || x.fill.op === 'b0';
+	// the data address of a byte address and the width of the byte address, or null
+	const scale = k => {
+		if (!k || typeof k !== 'object') {
+			return null;
+		}
+		switch (k.op) {
+			case 'bitv':
+				return k.value % unit === 0n ? { x: bitv(k.value / unit, k.bits), width: k.bits } : null;
+			case 'mul': {
+				const [c, x] = k.y && k.y.op === 'bitv' ? [k.y, k.x] : [k.x, k.y];
+				return c && c.op === 'bitv' && c.value === unit ? { x, width: c.bits } : null;
+			}
+			case 'shiftl':
+				return k.y && k.y.op === 'bitv' && isZeroFill(k) && 1n << k.y.value === unit && k.x.op === 'cast' ? { x: k.x, width: k.x.bits } : null;
+			case 'add':
+			case 'sub': {
+				const x = scale(k.x);
+				const y = scale(k.y);
+				return x && y && x.width === y.width ? { x: { op: k.op, x: x.x, y: y.x }, width: x.width } : null;
+			}
+			default:
+				return null;
+		}
+	};
+	// the value truncated to the bits of the data addresses (the additions are exact modulo 2^bits)
+	const truncate = x => {
+		if (x.op === 'bitv') {
+			return bitv(x.value & ((1n << BigInt(bits)) - 1n), bits);
+		} else if (x.op === 'cast' && isZeroFill(x) && x.x.op === 'var') {
+			// the zero extension of a register: the register when it has the bits (otherwise extended to them)
+			return { op: 'cast', bits, fill: { op: 'b0' }, x: x.x };
+		} else if (['add', 'sub', 'mul', 'logand', 'logor', 'logxor'].includes(x.op)) {
+			return { op: x.op, x: truncate(x.x), y: truncate(x.y) };
+		} else if (x.op === 'shiftl' && x.y.op === 'bitv' && isZeroFill(x)) {
+			return { op: 'shiftl', x: truncate(x.x), y: x.y, fill: x.fill };
+		} else if (x.op === 'ite') {
+			// an address which depends on a mode (i.e. the TMS320C55x ARMS)
+			return { op: 'ite', cond: x.cond, x: truncate(x.x), y: truncate(x.y) };
+		}
+		return { op: 'cast', bits, fill: { op: 'b0' }, x };
+	};
+	const visit = n => {
+		if (!n || typeof n !== 'object') {
+			return n;
+		} else if (Array.isArray(n)) {
+			return n.map(visit);
+		}
+		const copy = {};
+		Object.keys(n).forEach(k => {
+			copy[k] = k === 'op' ? n[k] : visit(n[k]);
+		});
+		if (['load', 'loadw', 'store', 'storew'].includes(n.op)) {
+			const scaled = scale(copy.key);
+			if (scaled) {
+				// a data address wider than the byte address is the value of a register
+				// (i.e. a pointer), which the byte address only truncates
+				const x = truncate(scaled.x);
+				copy.key = bits < scaled.width ? { op: 'cast', bits: scaled.width, fill: { op: 'b0' }, x } : x;
+				copy.unit = memory.unit;
+			}
+		}
+		return copy;
+	};
+	return visit(e);
+}
+
 // marks the names of the variables whose value does not exist anymore (see apply).
 const OVERWRITTEN = '@';
 
@@ -270,8 +374,8 @@ export default class ArchRules {
 		return this.rules.parameters ? this.rules.parameters(args) : args;
 	}
 
-	returned(reg, isPointer) {
-		return this.rules.returned ? this.rules.returned(reg, isPointer) : reg;
+	returned(reg, isPointer, bits) {
+		return this.rules.returned ? this.rules.returned(reg, isPointer, bits) : reg;
 	}
 
 	// null when the registers are the ones of the calling convention.
@@ -291,6 +395,11 @@ export default class ArchRules {
 		return !!il && !!this.rules.isCallData && this.rules.isCallData(il);
 	}
 
+	// the address where a call or a jump to the expression goes (see codeTarget above).
+	codeTarget(e) {
+		return e && this.rules.codeTarget ? this.rules.codeTarget(e) : e;
+	}
+
 	get stackBias() {
 		return this.rules.stackBias || 0;
 	}
@@ -304,10 +413,11 @@ export default class ArchRules {
 		return this.rules.clobbers || [];
 	}
 
-	// the registers of the context with the ones added by the rules.
+	// the registers of the context with the ones added (or changed) by the rules.
 	registers(regs) {
+		const rules = new Map((this.rules.registers || []).map(r => [r.name, r]));
 		const known = new Set(regs.map(r => r.name));
-		return regs.concat((this.rules.registers || []).filter(r => !known.has(r.name)));
+		return regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
 	}
 
 	get entry() {
@@ -316,6 +426,11 @@ export default class ArchRules {
 
 	get harvard() {
 		return !!this.rules.harvard;
+	}
+
+	// bytes of each data address (see units)
+	get addressUnit() {
+		return this.rules.memory ? this.rules.memory.unit : 1;
 	}
 
 	get analysisJumps() {
@@ -360,6 +475,9 @@ export default class ArchRules {
 		}
 		if (effect) {
 			il = effect(il);
+		}
+		if (this.rules.memory) {
+			il = units(il, this.rules.memory);
 		}
 		if (!set) {
 			return il;

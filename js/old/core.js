@@ -105,10 +105,6 @@ var _print = function(session) {
         session.ascomment();
         Global().context.printLog('[jsdec] comments applied for "' + session.routine_name + '".');
         return;
-    } else if (Global().evars.extra.ascodeline) {
-        session.ascodeline();
-        Global().context.printLog('[jsdec] new code lines applied for "' + session.routine_name + '".');
-        return;
     }
     if (!Global().evars.extra.allfunctions) {
         var t = Global().printer.theme;
@@ -180,11 +176,6 @@ var _session = function(data, arch) {
     this.ascomment = function() {
         for (var i = 0; i < this.blocks.length; i++) {
             this.blocks[i].ascomment();
-        }
-    };
-    this.ascodeline = function() {
-        for (var i = 0; i < this.blocks.length; i++) {
-            this.blocks[i].ascodeline();
         }
     };
     this.print = function() {

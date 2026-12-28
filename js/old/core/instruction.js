@@ -12,7 +12,7 @@ var _conditional = function(cond) {
 	return (new Condition.convert(cond.a, cond.b, cond.type, false)).toString();
 };
 
-var _asm_rizin_view = function(instr, ascodeline) {
+var _asm_rizin_view = function(instr) {
 	var s = '';
 	if (instr.label) {
 		s = instr.label.name + ":\n";
@@ -37,11 +37,7 @@ var _asm_rizin_view = function(instr, ascodeline) {
 		s += "if (" + _conditional(instr.cond) + ") goto 0x" + instr.jump.toString(16);
 	}
 
-	if (ascodeline) {
-		Global().evars.add_code_line(s.trim(), instr.location);
-	} else {
-		Global().evars.add_comment(s.trim(), instr.location);
-	}
+	Global().evars.add_comment(s.trim(), instr.location);
 };
 
 var _asm_view = function(instr) {
@@ -146,10 +142,7 @@ var _instruction = function(data, arch, marker) {
 		_asm_view(this);
 	};
 	this.ascomment = function() {
-		_asm_rizin_view(this, false);
-	};
-	this.ascodeline = function() {
-		_asm_rizin_view(this, true);
+		_asm_rizin_view(this);
 	};
 };
 
