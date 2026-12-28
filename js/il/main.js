@@ -1082,6 +1082,14 @@ function report(options, text) {
 	printAnnotated(annotate([cat(comment('/* ' + text.replace(/\*\//g, '* /') + ' */'))], 0n, new Set()));
 }
 
+/**
+ * @param {string[]} args - options of the command (process.args)
+ * @returns {boolean} true when this decompiler supports all the options
+ */
+export function supports(args) {
+	return args.every(x => x === '' || !!OPTIONS[x]);
+}
+
 // parses the arguments; returns { assembly, all, color, annotation } or null when there is an unsupported one.
 function parse(args) {
 	const options = { assembly: rizin.config_bool('jsdec.asm'), all: false, color: rizin.config_int('scr.color') > 0, annotation: false };
@@ -1128,13 +1136,13 @@ function decompileFunction(context, options) {
 
 /**
  * @param {string[]} args - options of the command (process.args)
+ * @param {Object} [context] - rizin.il_context(), when it is already resolved
  */
-export default function main(args) {
+export default function main(args, context = rizin.il_context()) {
 	const options = parse(args);
 	if (!options) {
 		return;
 	}
-	const context = rizin.il_context();
 	if (!context) {
 		report(options, 'jsdec.il: this architecture does not support RzIL.');
 		return;

@@ -582,6 +582,11 @@ static void js_il_set_reg_role(JSContext *ctx, RzCore *core, JSValue object, con
  */
 RIZIN_NATIVE(il_context) {
 	RIZIN_CHECK_ARGC(0);
+	const RzAnalysisPlugin *plugin = rz_analysis_plugin_current(core->analysis);
+	if (!plugin || !plugin->il_config) {
+		// the architecture has no RzIL
+		return JS_NULL;
+	}
 	RzAnalysisILContext *ilctx = rz_analysis_il_context_resolve(core->analysis);
 	if (!ilctx) {
 		return JS_NULL;

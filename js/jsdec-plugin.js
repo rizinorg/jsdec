@@ -7,7 +7,7 @@ import libdec from './libdec/libdec.js';
 import rzutil from './libdec/rzutil.js';
 import Warning from './libdec/warning.js';
 import Printer from './libdec/printer.js';
-import ilmain from './il/main.js';
+import ildec_main, { supports as ilsupports } from './il/main.js';
 
 /**
  * Shared data accessible from everywhere.
@@ -40,15 +40,21 @@ function decompile_offset(architecture, fcnname) {
 	}
 }
 
-// options which do not decompile anything
-const GENERIC = ['--help', '--issue', '--architectures'];
-
-function main() {
-	// experimental RzIL decompiler (jsdec.il)
-	if (rizin.config_bool('jsdec.il') && !process.args.some(x => GENERIC.includes(x))) {
-		ilmain(process.args);
-		return;
+/**
+ * The RzIL context of the current architecture, when the RzIL decompiler
+ * can be used with these options, otherwise null.
+ * @param {string[]} args - options of the command (process.args)
+ * @returns {Object|null}
+ */
+function il_context(args) {
+	if (!rizin.config_bool('jsdec.il') || !ilsupports(args)) {
+		return null;
 	}
+	return rizin.il_context();
+}
+
+// old decompiler (libdec), used when the architecture does not support RzIL.
+function libdec_oldmain() {
 	var lines = null;
 	var errors = [];
 	var log = [];
@@ -112,6 +118,15 @@ function main() {
 		Shared.printer = new Printer();
 	}
 	Shared.printer.flushOutput(lines, errors, log);
+}
+
+function main() {
+	var context = il_context(process.args);
+	if (context) {
+		ildec_main(process.args, context);
+	} else {
+		libdec_oldmain();
+	}
 }
 
 main();
