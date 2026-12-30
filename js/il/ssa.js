@@ -520,9 +520,10 @@ export default class SSA {
 	 * temporaries (which are not registers): [{ name, bits, size }]; size is set for the
 	 * arrays (objects known only by their address). The stack variables come first, sorted
 	 * by their offset (the ones of an aligned stack pointer after the others, by anchor),
-	 * then the temporaries sorted by name.
+	 * then the temporaries sorted by name. With printed (a set of block addresses), only
+	 * the variables of those blocks.
 	 */
-	variables() {
+	variables(printed = null) {
 		const names = new Set();
 		// name => bits
 		const temporaries = new Map();
@@ -549,8 +550,9 @@ export default class SSA {
 			}
 			Object.keys(e).forEach(k => k !== 'op' && found(e[k]));
 		};
-		this.blocks.forEach(b =>
-			b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
+		this.blocks.forEach((b, address) =>
+			// a block dropped by the folding of its branch (see main.js unreached) declares nothing
+			(printed && !printed.has(address) ? [] : b.stmts.concat(b.term ? [b.term] : [])).forEach(s => {
 				defsOf(s).forEach(n => names.add(n));
 				if (s.kind === 'assign') {
 					temporary(s.name, s.bits || this.printer.width(s.x));

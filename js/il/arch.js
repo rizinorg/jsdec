@@ -353,6 +353,42 @@ function units(e, memory) {
 	return visit(e);
 }
 
+/**
+ * Renames the locals of an instruction (setl) which have the name of a register (i.e. the
+ * t of the TMS320C28x banz, which is not the register t): the decompiler knows the
+ * variables by their names, so the local would be the register.
+ */
+function renameLocals(il, registers) {
+	const renamed = new Map();
+	const rename = name => {
+		if (!renamed.has(name)) {
+			let unique = name;
+			for (let i = 2; registers.has(unique); i++) {
+				unique = name + '_' + i;
+			}
+			renamed.set(name, unique);
+		}
+		return renamed.get(name);
+	};
+	const visit = n => {
+		if (!n || typeof n !== 'object') {
+			return n;
+		} else if (Array.isArray(n)) {
+			return n.map(visit);
+		}
+		const copy = {};
+		Object.keys(n).forEach(k => {
+			copy[k] = k === 'op' ? n[k] : visit(n[k]);
+		});
+		const isLocal = (n.op === 'set' && n.local) || (n.op === 'var' && n.kind === 'local');
+		if (isLocal && registers.has(n.name)) {
+			copy.name = rename(n.name);
+		}
+		return copy;
+	};
+	return visit(il);
+}
+
 // marks the names of the variables whose value does not exist anymore (see apply).
 const OVERWRITTEN = '@';
 
@@ -364,6 +400,8 @@ export default class ArchRules {
 	constructor(arch, bits) {
 		this.bits = bits;
 		this.rules = rulesOf(arch, bits);
+		// names of the registers of the context (see registers and renameLocals)
+		this.registerNames = new Set();
 	}
 
 	// registers set by a caller, from the ones of the calling convention.
@@ -424,7 +462,9 @@ export default class ArchRules {
 	registers(regs) {
 		const rules = new Map((this.rules.registers || []).map(r => [r.name, r]));
 		const known = new Set(regs.map(r => r.name));
-		return regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
+		const all = regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
+		this.registerNames = new Set(all.map(r => r.name));
+		return all;
 	}
 
 	get entry() {
@@ -475,6 +515,9 @@ export default class ArchRules {
 	apply(il) {
 		if (!il) {
 			return il;
+		}
+		if (this.registerNames.size) {
+			il = renameLocals(il, this.registerNames);
 		}
 		const { variable, set, effect } = this.rules;
 		if (variable) {

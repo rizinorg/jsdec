@@ -816,6 +816,8 @@ class Decompiler {
 			[block.jump, block.fail].forEach(x => x !== undefined && work.add(x));
 		}
 		const unreached = Array.from(this.blocks.keys()).filter(a => found.has(a));
+		// the blocks of the code, whose variables are declared (see locals)
+		this.printedBlocks = new Set([...reachable, ...found]);
 		// the blocks are printed in this order, so only the other successors need a goto.
 		unreached.forEach((a, i) => this.jumps(a, unreached[i + 1]).forEach(x => this.labels.add(x)));
 		return unreached;
@@ -1042,10 +1044,11 @@ class Decompiler {
 		return returns ? this.printer.regs.get(this.returned) || 0 : 0;
 	}
 
-	// the variables of the function which are not arguments (see ssa.variables).
+	// the variables of the printed blocks of the function which are not arguments (see ssa.variables).
 	get locals() {
 		if (!this.variables) {
-			this.variables = this.ssa.variables();
+			this.structure();
+			this.variables = this.ssa.variables(this.printedBlocks);
 		}
 		return this.variables;
 	}

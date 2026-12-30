@@ -49,6 +49,9 @@
  * al, ah, xar4 and xar5, the ones which are still free; the others are on the stack. The
  * result is in al, acc when it has 32 bits and xar4 when it is a pointer; xar1-xar3 are
  * saved by the called function.
+ * The compares (cmp, cmpb, cmpl) set z = is_zero(x - y) and c = !(x <=u y && x != y): they
+ * are rewritten as x == y and y <=u x, so the conditions (i.e. hi = c && !z) are folded
+ * into a single comparison of the operands.
  */
 
 import statusBits from './statusbits.js';
@@ -278,6 +281,24 @@ const C28X_CLOBBERS = ['acc', 'al', 'ah', 'p', 'pl', 'ph', 'xt', 'tl', 't', 'xar
 function c28x(h, compiler) {
 	const halves = keptHalves(h, C28X_HALVES, C28X_HALF);
 
+	const flags = h.flags([
+		// z = (x - y) == 0 => x == y
+		{
+			flag: 'z',
+			template: h.isZero('$r'),
+			value: (o, follow) => {
+				const r = follow(o.r);
+				return r && r.op === 'sub' ? h.eq(r.x, r.y) : null;
+			},
+		},
+		// c = !(x <=u y && x != y) (no borrow of x - y) => y <=u x
+		{
+			flag: 'c',
+			template: h.inv(h.and({ op: 'ule', x: '$x', y: '$y' }, h.inv(h.eq('$x', '$y')))),
+			value: o => ({ op: 'ule', x: o.y, y: o.x }),
+		},
+	]);
+
 	/**
 	 * The registers of each argument: { regs: [low, high?] }, or null when it is not known
 	 * (i.e. on the stack, which is not described here). The pointers and the 32 bits value
@@ -356,6 +377,7 @@ function c28x(h, compiler) {
 		entry: compiler ? [{ values: [{ name: 'ovm', x: { op: 'b0' } }] }] : [],
 		system: name => C28X_SYSTEM.has(name),
 		effect: halves.effect,
+		set: flags,
 		memory: { unit: 2, bits: 32 },
 		parameters,
 		call,
