@@ -494,9 +494,9 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb, bo
 	if (bb->switch_op && bb->switch_op->cases) {
 		JSValue cases = JS_NewArray(ctx);
 		st64 n_case = 0;
-		RzListIter *iter;
-		RzAnalysisCaseOp *cop;
-		rz_list_foreach (bb->switch_op->cases, iter, cop) {
+		void **it;
+		rz_pvector_foreach (bb->switch_op->cases, it) {
+			const RzAnalysisCaseOp *cop = *it;
 			JSValue item = JS_NewObject(ctx);
 			js_set_ut64(ctx, item, "value", cop->value);
 			js_set_ut64(ctx, item, "jump", cop->jump);
