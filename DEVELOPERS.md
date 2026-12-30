@@ -131,7 +131,9 @@ reference: keep it updated when a rule is added. The most used ones are:
 * `usesRegisters`: there is no calling convention, the arguments and the results are the
   registers which the functions really use (see `registers.js`);
 * `system(name)`: a register which controls the CPU, whose writes are never removed;
-* `harvard`: the data memory is not the memory of the binary.
+* `harvard`: the data memory is not the memory of the binary;
+* `volatile`: the data addresses whose reads can differ from the value written before
+  (memory mapped registers), which never get the constant of a store (`forward` in `ssa.js`).
 
 Some helpers are shared by more architectures:
 

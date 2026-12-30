@@ -6,7 +6,9 @@
  *
  * Statements:
  *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
- *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
+ *   { kind: 'store', key, value, bits, mem, unit? }
+ *                                              *(uintN_t *)key = value (mem and unit are the
+ *                                              ones of the RzIL store, see units in arch.js)
  *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets, keeps?, readsHidden? }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack; rets are the
@@ -191,6 +193,9 @@ function removeLets(e, bind) {
 }
 
 const variable = name => ({ op: 'var', name, kind: 'global' });
+
+// the memory of an access: its index and, in a word addressed memory, its unit (see units in arch.js)
+const memoryOf = e => Object.assign({ mem: e.mem || 0 }, e.unit ? { unit: e.unit } : {});
 
 export default class Lowering {
 	/**
@@ -579,11 +584,11 @@ export default class Lowering {
 				break;
 			}
 			case 'store':
-				this.push({ kind: 'store', key: clone(e.key), value: clone(e.value), bits: 8 });
+				this.push(Object.assign({ kind: 'store', key: clone(e.key), value: clone(e.value), bits: 8 }, memoryOf(e)));
 				break;
 			case 'storew': {
 				const value = clone(e.value);
-				this.push({ kind: 'store', key: clone(e.key), value, bits: this.printer.width(value) });
+				this.push(Object.assign({ kind: 'store', key: clone(e.key), value, bits: this.printer.width(value) }, memoryOf(e)));
 				break;
 			}
 			case 'branch':
@@ -681,9 +686,9 @@ export default class Lowering {
 		if (!bits) {
 			return false;
 		}
-		const old = store.op === 'store' ? { op: 'load', mem: store.mem, key: clone(store.key) } : { op: 'loadw', mem: store.mem, key: clone(store.key), bits };
+		const old = Object.assign(store.op === 'store' ? { op: 'load', key: clone(store.key) } : { op: 'loadw', key: clone(store.key), bits }, memoryOf(store));
 		const ite = t ? { op: 'ite', cond: clone(e.cond), x: value, y: old } : { op: 'ite', cond: clone(e.cond), x: old, y: value };
-		this.push({ kind: 'store', key: clone(store.key), value: Fold.pure(ite), bits });
+		this.push(Object.assign({ kind: 'store', key: clone(store.key), value: Fold.pure(ite), bits }, memoryOf(store)));
 		return true;
 	}
 

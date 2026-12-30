@@ -94,6 +94,7 @@ Symptom and the hook which handles it (read an existing file which uses it first
 | a mode bit in every access | `effect` rewriting the `ite` | `arch.tms320.js`, `arch.sh.js` |
 | word addressed data memory | `memory: { unit, bits }` | `arch.tms320.js` |
 | data memory which is not the binary | `harvard: true` | `arch.avr.js`, `arch.pic.js` |
+| memory mapped registers in the data memory | `volatile: [[first, last]]` | `arch.tms320.js` |
 | jumps computed from a page register | `analysisJumps: true` | `arch.pic.js` |
 | writes which must stay (interrupts, CPU modes) | `system(name)` | most files |
 | known register values at the start | `entry` (or a function of the address) | `arch.mips.js` (t9) |

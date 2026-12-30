@@ -75,6 +75,9 @@
  *             it can read without printing them (the ones set before it are kept), results the
  *             registers which can have its result and clobbers the other registers it changes;
  *             the other labels are printed as a goto
+ *   volatile => [[first, last]] the data addresses (in units of the memory, see memory) where
+ *               a read can differ from the value written before (i.e. memory mapped registers):
+ *               their loads never get the value of a store (see forward in ssa.js)
  *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
  *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
  *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
@@ -245,7 +248,7 @@ function rulesOf(arch, bits) {
 		case 'mips':
 			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')), rizin.config_bool('jsdec.il.mips.t9.entry'));
 		case 'tms320':
-			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'), tms320StaticBase());
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'), tms320StaticBase(), rizin.config_string('jsdec.il.tms320.c2x.compiler'));
 		case 'c166':
 			return C166(HELPERS);
 		case 'sh':
@@ -521,6 +524,11 @@ export default class ArchRules {
 
 	get harvard() {
 		return !!this.rules.harvard;
+	}
+
+	// true when the data address is volatile (i.e. a memory mapped register)
+	isVolatile(address) {
+		return (this.rules.volatile || []).some(([first, last]) => address >= BigInt(first) && address <= BigInt(last));
 	}
 
 	// bytes of each data address (see units)

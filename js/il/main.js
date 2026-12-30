@@ -623,7 +623,7 @@ class Decompiler {
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction, isVolatile: address => rules.isVolatile(address) });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);

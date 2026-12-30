@@ -131,6 +131,8 @@ function substitute(e, name, ver, value) {
 	return n;
 }
 
+const isConstant = e => !!e && (e.op === 'bitv' || e.op === 'b0' || e.op === 'b1');
+
 // cheap expressions are inlined in every use (i.e. x, 1, x + 1).
 function isCheap(e) {
 	const leaf = x => x && (isVar(x) || x.op === 'bitv' || x.op === 'b0' || x.op === 'b1');
@@ -271,6 +273,9 @@ export default class SSA {
 		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
 		this.isFunction = context.isFunction || (() => false);
+		// isVolatile(address) => true when a read of the data address can differ from the value
+		// written there before (i.e. a memory mapped register, see volatile in arch.js)
+		this.isVolatile = context.isVolatile || (() => false);
 		// width of the addresses
 		this.addressBits = context.mem_key_bits || context.pc_bits || 32;
 		// bits of each address of the memory: 8, unless it is word addressed (see units in arch.js)
@@ -588,13 +593,94 @@ export default class SSA {
 	simplify() {
 		for (let i = 0; i < 16; i++) {
 			const inlined = this.inline();
-			const changed = this.extensions() || inlined;
+			const forwarded = this.forward();
+			const changed = this.extensions() || inlined || forwarded;
 			// the inlining can leave unused definitions, which can block the next inlining.
 			this.deadCode();
 			if (!changed) {
 				break;
 			}
 		}
+	}
+
+	/**
+	 * Store-to-load forwarding: a load of a constant address written by an earlier store of a
+	 * constant of the same width is that constant (i.e. a status register loaded from the word
+	 * where the code has just written it). The store is searched backwards in the block of the
+	 * load and in its only predecessors; it is used when nothing between the two can change
+	 * that memory (a store which may alias it, a call, an effect). Only constants are copied:
+	 * a copied variable would get one more use, which can keep it as a temporary, and the
+	 * stack slots are left to StackVariables. The stores are kept, and the volatile addresses
+	 * (memory mapped registers) are never forwarded.
+	 * Returns true when something changed.
+	 */
+	forward() {
+		let changed = false;
+		const isLoad = e => !!e && (e.op === 'load' || e.op === 'loadw');
+		// the store which the load at j of the block reads, or null
+		const source = (load, block, j) => {
+			const address = decompose(load.key);
+			if (address.base || this.isVolatile(address.offset)) {
+				return null;
+			}
+			const bits = load.op === 'load' ? 8 : load.bits;
+			const read = [{ key: load.key, bits }];
+			const seen = new Set();
+			let a = block;
+			let stmts = this.blocks.get(a).stmts.slice(0, j);
+			for (;;) {
+				seen.add(a);
+				for (let k = stmts.length - 1; k >= 0; k--) {
+					const s = stmts[k];
+					const same = s.kind === 'store' && s.bits === bits && s.mem === (load.mem || 0) && s.unit === load.unit && Fold.equal(s.key, load.key);
+					if (same) {
+						return isConstant(s.value) ? s.value : null;
+					}
+					if (this.clobbersMemory(s, read)) {
+						return null;
+					}
+				}
+				const preds = this.preds.get(a) || [];
+				if (a === this.entry || preds.length !== 1 || seen.has(preds[0])) {
+					return null;
+				}
+				a = preds[0];
+				stmts = this.blocks.get(a).stmts;
+			}
+		};
+		const rewrite = (e, block, j) => {
+			if (!e || typeof e !== 'object' || isVar(e)) {
+				return e;
+			}
+			let n = e;
+			Object.keys(e).forEach(k => {
+				const x = k === 'op' ? e[k] : rewrite(e[k], block, j);
+				if (x !== e[k]) {
+					n = n === e ? (Array.isArray(e) ? e.slice() : Object.assign({}, e)) : n;
+					n[k] = x;
+				}
+			});
+			if (!isLoad(n)) {
+				return n;
+			}
+			const value = source(n, block, j);
+			if (!value) {
+				return n;
+			}
+			changed = true;
+			return clone(value);
+		};
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			const all = block.stmts.concat(block.term ? [block.term] : []);
+			all.forEach((s, j) => inlineRoots(s).forEach(([o, k]) => {
+				const x = rewrite(o[k], a, j);
+				if (x !== o[k]) {
+					o[k] = Fold.pure(x);
+				}
+			}));
+		}
+		return changed;
 	}
 
 	/**
