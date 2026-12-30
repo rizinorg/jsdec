@@ -30,6 +30,8 @@
  *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
  *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
+ *   keepsPairs => true when the instructions keep also the register of a pair, together with its
+ *                 halves (see halves.js keptHalves): a pair is then returned as it is
  *   clobbers => the registers changed by a call which are not in the calling convention
  *   returned(reg, isPointer, bits) => the register of the returned value, from the one of the calling
  *                                     convention and the type (bits is 0 when its size is unknown)
@@ -407,6 +409,11 @@ export default class ArchRules {
 	// the registers of a pair ([low, high]), or null.
 	pair(name) {
 		return this.rules.pair ? this.rules.pair(name) : null;
+	}
+
+	// the register of a pair is kept with its halves (see halves.js keptHalves)
+	get keepsPairs() {
+		return !!this.rules.keepsPairs;
 	}
 
 	get clobbers() {

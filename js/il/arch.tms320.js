@@ -32,9 +32,27 @@
  * the pointers are in xar0-xar4, the 16 bits values in t0, t1, then ar0-ar4 (the ones of
  * the pointers come first), the 32 bits ones in ac0-ac2; the result is in t0, ac0 when it
  * has 32 bits and xar0 when it is a pointer.
+ *
+ * C28x: the data memory is word addressed (16 bits words with 22 bits addresses, held by
+ * the 32 bits registers xar0-xar7; librz/arch/isa/tms320/c28x/c28x_il.c multiplies each
+ * data address by 2). The lifter has only acc, p and xt, while the ISA uses also their
+ * halves (al and ah, pl and ph, tl and t): the halves are kept with them (see halves.js
+ * keptHalves).
+ * The flags (n, z, c, v, tc) are registers of the lifter already; st0 and st1 are only
+ * read and written whole (push, pop, interrupts).
+ * The C compiler runs with the overflow mode off (st0.OVM = 0), so the additions of acc
+ * never saturate: OVM is assumed to be clear at the start of the functions when
+ * jsdec.il.tms320.compiler.mode is true, and unknown otherwise.
+ * The calling convention of the TI compiler (SPRU514, "Function Structure and Calling
+ * Conventions") is by type, which the ones of rizin cannot describe: the first 32 bits
+ * value is in acc, the first two pointers in xar4 and xar5, then the 16 bits values in
+ * al, ah, xar4 and xar5, the ones which are still free; the others are on the stack. The
+ * result is in al, acc when it has 32 bits and xar4 when it is a pointer; xar1-xar3 are
+ * saved by the called function.
  */
 
 import statusBits from './statusbits.js';
+import { keptHalves } from './halves.js';
 
 // name of the flag => bit of st0
 const C54X_FLAGS = { ovb: 9, ova: 10, c: 11, tc: 12 };
@@ -242,6 +260,110 @@ function c55x(h, compiler) {
 	};
 }
 
+// the registers of the lifter which the ISA uses also as their 16 bits halves
+const C28X_HALVES = new Map([
+	['acc', ['al', 'ah']],
+	['p', ['pl', 'ph']],
+	['xt', ['tl', 't']],
+]);
+const C28X_HALF = 16;
+const C28X_SYSTEM = new Set(['st0', 'st1', 'ier', 'ifr', 'dbgier', 'intm', 'dbgm', 'vmap', 'page0', 'amode', 'objmode', 'm0m1map', 'xf', 'spa', 'eallow', 'idlestat', 'loop', 'dbgstat', 'rpc']);
+// the registers of the pointers which are arguments, then the free ones of the 16 bits values
+const C28X_POINTERS = ['xar4', 'xar5'];
+const C28X_DATA = ['al', 'ah', 'xar4', 'xar5'];
+// the flags, and the registers which are not saved by a called function
+const C28X_FLAGS = ['n', 'z', 'c', 'v', 'tc', 'ovc'];
+const C28X_CLOBBERS = ['acc', 'al', 'ah', 'p', 'pl', 'ph', 'xt', 'tl', 't', 'xar0', 'xar4', 'xar5', 'xar6', 'xar7'].concat(C28X_FLAGS);
+
+function c28x(h, compiler) {
+	const halves = keptHalves(h, C28X_HALVES, C28X_HALF);
+
+	/**
+	 * The registers of each argument: { regs: [low, high?] }, or null when it is not known
+	 * (i.e. on the stack, which is not described here). The pointers and the 32 bits value
+	 * take their registers first, the 16 bits values the free ones after.
+	 */
+	function place(args) {
+		const used = new Set();
+		let pointers = 0;
+		let isLongPlaced = false;
+		const places = args.map(a => {
+			if (a.is_pointer) {
+				const reg = pointers < C28X_POINTERS.length ? C28X_POINTERS[pointers++] : null;
+				if (reg) {
+					used.add(reg);
+				}
+				return reg ? { regs: [reg] } : null;
+			} else if (a.size > C28X_HALF && a.size <= 2 * C28X_HALF && !isLongPlaced) {
+				isLongPlaced = true;
+				used.add('al').add('ah');
+				return { regs: ['al', 'ah'] };
+			}
+			return undefined;
+		});
+		return places.map((place, i) => {
+			const a = args[i];
+			if (place !== undefined) {
+				return place;
+			} else if (a.size > 0 && a.size <= C28X_HALF) {
+				const reg = C28X_DATA.find(r => !used.has(r));
+				if (reg) {
+					used.add(reg);
+					return { regs: [reg] };
+				}
+			}
+			return null;
+		});
+	}
+
+	function parameters(args) {
+		if (!args.every(a => a.exact)) {
+			// found by the analysis in the code
+			return args;
+		}
+		const places = place(args);
+		const name = p => (!p ? null : p.regs.length > 1 ? 'acc' : p.regs[0]);
+		return args.map((a, i) => Object.assign({}, a, { reg: name(places[i]) }));
+	}
+
+	// the register of the result of a function
+	const result = (isPointer, bits) => (isPointer ? 'xar4' : bits > C28X_HALF ? 'acc' : 'al');
+
+	function call(info, isSet) {
+		const names = ['al', 'ah', 'xar4', 'xar5'];
+		const others = args => names.filter(isSet).filter(r => !args.some(a => a.regs && a.regs.includes(r)));
+		if (info && info.exact) {
+			const places = place(info.args);
+			const unknown = places.indexOf(null);
+			const args = unknown < 0 ? places : places.slice(0, unknown);
+			const { ret } = info;
+			return {
+				args,
+				hidden: unknown < 0 ? [] : others(args),
+				variadic: null,
+				result: ret.is_void ? [] : ret.bits > 0 || ret.is_pointer ? [result(ret.is_pointer, ret.bits)] : ['acc', 'xar4'],
+			};
+		}
+		// registers read by the callee, which are arguments when the caller sets them
+		const args = info && info.nargs > 0 ? info.args.filter(a => a.reg && isSet(a.reg)).map(a => ({ regs: [a.reg] })) : [];
+		return { args, hidden: others(args), variadic: null, result: ['acc', 'xar4'] };
+	}
+
+	return {
+		registers: halves.registers,
+		pair: halves.pair,
+		keepsPairs: halves.keepsPairs,
+		entry: compiler ? [{ values: [{ name: 'ovm', x: { op: 'b0' } }] }] : [],
+		system: name => C28X_SYSTEM.has(name),
+		effect: halves.effect,
+		memory: { unit: 2, bits: 32 },
+		parameters,
+		call,
+		clobbers: C28X_CLOBBERS,
+		returned: (reg, isPointer, bits) => (isPointer || bits ? result(isPointer, bits) : reg),
+	};
+}
+
 /**
  * @param {string} cpu - asm.cpu
  * @param {boolean} compiler - jsdec.il.tms320.compiler.mode: the modes of the C compiler are set
@@ -252,6 +374,8 @@ export default function tms320(h, cpu, compiler) {
 			return c54x(h, compiler);
 		case 'c55x':
 			return c55x(h, compiler);
+		case 'c28x':
+			return c28x(h, compiler);
 		default:
 			return {};
 	}

@@ -221,13 +221,13 @@ export default class Lowering {
 
 	/**
 	 * The value returned by the function: a pair of registers is made of its halves, which
-	 * are the registers set by the instructions (see arch.js pair).
+	 * are the registers set by the instructions (see arch.js pair), unless they keep it too.
 	 */
 	returnValue() {
 		if (!this.returned) {
 			return null;
 		}
-		const pair = this.rules.pair(this.returned);
+		const pair = this.rules.keepsPairs ? null : this.rules.pair(this.returned);
 		return pair ? { op: 'append', x: variable(pair[1]), y: variable(pair[0]) } : variable(this.returned);
 	}
 
