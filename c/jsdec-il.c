@@ -406,8 +406,31 @@ static void js_il_set_disasm(JSContext *ctx, RzCore *core, JSValue op, const RzA
 	rz_asm_op_fini(&asm_op);
 }
 
-// { offset, size, type, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
-static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue ops, st64 *index) {
+/**
+ * Lifts the packet of instructions which starts at addr: the RzIL of its first instruction,
+ * which some analysis plugins (i.e. hexagon, tms320 c6x) give for the whole packet when asked
+ * with RZ_ANALYSIS_OP_MASK_INSN_PKT, and the address past the code it covers (*covered, the
+ * delay slots included). For the other plugins the packet is the instruction alone.
+ * Returns the RzIL (owned by the caller), or NULL.
+ */
+static RzILOpEffect *js_il_packet(RzCore *core, ut64 addr, const ut8 *buffer, ut64 length, ut64 *covered) {
+	RzAnalysisOp aop = { 0 };
+	rz_analysis_op_init(&aop);
+	int size = rz_analysis_op(core->analysis, &aop, addr, buffer, length, RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_INSN_PKT);
+	RzILOpEffect *il = size > 0 ? aop.il_op : NULL;
+	aop.il_op = size > 0 ? NULL : aop.il_op;
+	*covered = size > 0 ? addr + (ut64)size : addr;
+	rz_analysis_op_fini(&aop);
+	return il;
+}
+
+/**
+ * { offset, size, type, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
+ * At the start of a packet (*covered <= addr), il is the RzIL of the packet and *covered is set
+ * past the code it covers (see js_il_packet); the other instructions of the packet have an empty
+ * il and no delay slots, which the RzIL of the packet already contains.
+ */
+static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue ops, st64 *index, ut64 *covered) {
 	ut8 buffer[JSDEC_IL_MAX_OP_SIZE];
 	ut64 length = RZ_MIN(end - addr, (ut64)sizeof(buffer));
 	memset(buffer, 0xff, sizeof(buffer));
@@ -415,18 +438,23 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 
 	RzAnalysisOp aop = { 0 };
 	rz_analysis_op_init(&aop);
-	int size = rz_analysis_op(core->analysis, &aop, addr, buffer, length, RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_DISASM);
+	int size = rz_analysis_op(core->analysis, &aop, addr, buffer, length, RZ_ANALYSIS_OP_MASK_DISASM);
 	if (size < 1) {
 		rz_analysis_op_fini(&aop);
 		return 0;
 	}
+	bool first = *covered <= addr;
+	RzILOpEffect *il = first ? js_il_packet(core, addr, buffer, length, covered) : NULL;
+	// the instruction is part of a packet, whose RzIL contains its delay slots
+	bool packed = !first || *covered > addr + (ut64)size;
 
 	JSValue op = JS_NewObject(ctx);
 	js_set_ut64(ctx, op, "offset", addr);
 	JS_SetPropertyStr(ctx, op, "size", JS_NewInt32(ctx, size));
 	js_il_set_u32(ctx, op, "type", aop.type);
 	js_il_set_disasm(ctx, core, op, &aop, buffer, (size_t)length);
-	JS_SetPropertyStr(ctx, op, "il", aop.il_op ? js_il_effect(ctx, aop.il_op) : JS_NULL);
+	JS_SetPropertyStr(ctx, op, "il", il ? js_il_effect(ctx, il) : (first ? JS_NULL : js_il_node(ctx, "empty")));
+	rz_il_op_effect_free(il);
 	if (rz_analysis_op_is_call(&aop)) {
 		JS_SetPropertyStr(ctx, op, "call", JS_TRUE);
 	}
@@ -437,7 +465,7 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 	if (type == RZ_ANALYSIS_OP_TYPE_RET || type == RZ_ANALYSIS_OP_TYPE_CRET) {
 		JS_SetPropertyStr(ctx, op, "ret", JS_TRUE);
 	}
-	if (aop.delay > 0) {
+	if (aop.delay > 0 && !packed) {
 		JS_SetPropertyStr(ctx, op, "delay", JS_NewInt32(ctx, aop.delay));
 	}
 	js_array_push(ctx, ops, index, op);
@@ -473,8 +501,10 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
 	JSValue ops = JS_NewArray(ctx);
 	st64 index = 0;
 	ut64 end = bb->addr + bb->size;
+	// past the code covered by the RzIL of the last packet
+	ut64 covered = 0;
 	for (ut64 addr = bb->addr; addr < end;) {
-		ut64 size = js_il_op(ctx, core, addr, end, ops, &index);
+		ut64 size = js_il_op(ctx, core, addr, end, ops, &index, &covered);
 		if (!size) {
 			break;
 		}
@@ -668,13 +698,14 @@ static bool callable_is_variadic(const RzCallable *callable) {
 
 /**
  * Same as rz_analysis_function_clone_type() in librz/arch/fcn.c, which is not
- * declared in the public headers: the type of the function from the types database.
+ * declared in the public headers: the type of the function named fcn_name (the name of a
+ * function or of its symbol flag, i.e. sym.foo) from the types database.
  */
-static RzCallable *callable_from_types(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+static RzCallable *callable_from_types(RzAnalysis *analysis, const char *fcn_name) {
 	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
-	char *name = rz_analysis_function_name_guess(typedb, fcn->name);
+	char *name = rz_analysis_function_name_guess(typedb, fcn_name);
 	if (!name) {
-		name = rz_str_dup(fcn->name);
+		name = rz_str_dup(fcn_name);
 	}
 	if (!name) {
 		return NULL;
@@ -787,15 +818,15 @@ static JSValue js_il_argument(JSContext *ctx, RzCore *core, RzAnalysisFunction *
 }
 
 /**
- * The declaration in the debug data, which has all the arguments in their order, also the
- * ones without a location.
+ * The declaration in the debug data of the function at the address, which has all the
+ * arguments in their order, also the ones without a location.
  */
-static RzCallable *callable_from_debug_info(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+static RzCallable *callable_from_debug_info(RzAnalysis *analysis, ut64 addr) {
 	RzAnalysisDebugInfo *info = rz_analysis_get_debug_info(analysis);
 	if (!info) {
 		return NULL;
 	}
-	const RzAnalysisDwarfFunction *function = ht_up_find(info->function_by_addr, fcn->addr, NULL);
+	const RzAnalysisDwarfFunction *function = ht_up_find(info->function_by_addr, addr, NULL);
 	const RzCallable *callable = function ? ht_up_find(info->callable_by_offset, function->offset, NULL) : NULL;
 	return callable ? rz_type_callable_clone(callable) : NULL;
 }
@@ -813,10 +844,10 @@ RIZIN_NATIVE(il_signature) {
 		return JS_NULL;
 	}
 	const RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
-	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn->addr);
 	bool has_debug_info = !!callable;
 	if (!callable) {
-		callable = callable_from_types(core->analysis, fcn);
+		callable = callable_from_types(core->analysis, fcn->name);
 	}
 	bool known = !!callable;
 	if (!callable) {
@@ -919,18 +950,52 @@ static JSValue js_il_callee_object(JSContext *ctx, RzCore *core, RzAnalysisFunct
 	return object;
 }
 
+// name of the symbol (or function) flag at the address, or NULL.
+static const char *callee_flag_name(RzCore *core, ut64 addr) {
+	static const char *const spaces[] = { RZ_FLAGS_FS_SYMBOLS, RZ_FLAGS_FS_FUNCTIONS };
+	const RzList *flags = rz_flag_get_list(core->flags, addr);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(spaces); i++) {
+		RzListIter *iter = NULL;
+		RzFlagItem *flag = NULL;
+		rz_list_foreach (flags, iter, flag) {
+			if (flag->space && !strcmp(flag->space->name, spaces[i])) {
+				return flag->name;
+			}
+		}
+	}
+	return NULL;
+}
+
+/**
+ * The object of il_callee of a function which the analysis has not found yet (i.e. only
+ * the caller was analyzed), from its declaration in the debug data or in the types
+ * database (by the name of its symbol), or null when there is none.
+ */
+static JSValue il_callee_declared_at(JSContext *ctx, RzCore *core, ut64 addr) {
+	const char *name = callee_flag_name(core, addr);
+	RzCallable *callable = callable_from_debug_info(core->analysis, addr);
+	bool has_debug_info = !!callable;
+	if (!callable && name) {
+		callable = callable_from_types(core->analysis, name);
+	}
+	if (!callable) {
+		return JS_NULL;
+	}
+	return js_il_callee_object(ctx, core, NULL, name, callable, has_debug_info, true, false);
+}
+
 // the object of il_callee of the function at the address, or null.
 static JSValue il_callee_at(JSContext *ctx, RzCore *core, ut64 addr) {
 	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
 	if (!fcn) {
-		return JS_NULL;
+		return il_callee_declared_at(ctx, core, addr);
 	}
 	// a type derived from the analysis without arguments says nothing (i.e. imports), so
 	// the count stays unknown.
-	RzCallable *callable = callable_from_debug_info(core->analysis, fcn);
+	RzCallable *callable = callable_from_debug_info(core->analysis, fcn->addr);
 	bool has_debug_info = !!callable;
 	if (!callable) {
-		callable = callable_from_types(core->analysis, fcn);
+		callable = callable_from_types(core->analysis, fcn->name);
 	}
 	bool exact = !!callable;
 	if (!callable) {

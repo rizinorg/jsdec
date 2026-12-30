@@ -366,7 +366,10 @@ function c28x(h, compiler) {
 			};
 		}
 		// registers read by the callee, which are arguments when the caller sets them
-		const args = info && info.nargs > 0 ? info.args.filter(a => a.reg && isSet(a.reg)).map(a => ({ regs: [a.reg] })) : [];
+		const read = info && info.nargs > 0 ? info.args.filter(a => a.reg && isSet(a.reg)).map(a => ({ regs: [a.reg] })) : [];
+		// without them (i.e. the callee is not analyzed), the ones set by the caller: the
+		// pointers, then acc (its halves are set with it); their order depends on the types
+		const args = read.length ? read : C28X_POINTERS.concat(['acc']).filter(isSet).map(reg => ({ regs: [reg] }));
 		return { args, hidden: others(args), variadic: null, result: ['acc', 'xar4'] };
 	}
 
@@ -386,6 +389,10 @@ function c28x(h, compiler) {
 	};
 }
 
+function c6x(h) {
+	return { packets: true };
+}
+
 /**
  * @param {string} cpu - asm.cpu
  * @param {boolean} compiler - jsdec.il.tms320.compiler.mode: the modes of the C compiler are set
@@ -398,6 +405,12 @@ export default function tms320(h, cpu, compiler) {
 			return c55x(h, compiler);
 		case 'c28x':
 			return c28x(h, compiler);
+		case 'c62x':
+		case 'c64x':
+		case 'c67x':
+		case 'c674x':
+		case 'c66x':
+			return c6x(h);
 		default:
 			return {};
 	}
