@@ -7,10 +7,12 @@
  * Statements:
  *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets }
+ *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets, keeps? }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack; rets are the
- *                                              registers which can have the result (the first one used)
+ *                                              registers which can have the result (the first one used);
+ *                                              keeps are the defs which the code can still read
+ *                                              after the call (see ssa.js preserved)
  *   { kind: 'live', uses }                     registers used by the code outside the function
  *                                              where the block jumps (only within ssa.js)
  *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
@@ -209,6 +211,8 @@ export default class Lowering {
 		// all the arguments are on the stack (i.e. cdecl)
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
+		this.lr = context.lr;
+		this.pc = context.pc;
 		this.callees = new Map();
 		// offset of a call => what is known about the function called through a relocated
 		// pointer (i.e. a GOT entry), found after the SSA (see main.js)
@@ -422,9 +426,30 @@ export default class Lowering {
 			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
 			defs: this.clobbers.slice(),
 			rets: this.ret && !(info && info.exact && info.ret && info.ret.is_void) ? [this.ret] : [],
+			keeps: this.keeps(this.clobbers, this.ret ? [this.ret] : []),
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
 		this.splitResult(this.ret);
+	}
+
+	/**
+	 * The registers changed by a call of the calling convention which the compiled code can
+	 * still read after it: the ones which hold values (no flags), except the results, the
+	 * registers which overlap them, the stack pointer, the link register, the program counter
+	 * and the system registers. A compiler reads such a register after a call only when it
+	 * knows that the callee does not change it (i.e. the TI ones, which allocate the registers
+	 * across the functions of a file), so the read is of the value before the call (see ssa.js).
+	 * @param {string[]} changed - the registers changed by the call
+	 * @param {string[]} results - the registers which can have the result
+	 * @returns {string[]}
+	 */
+	keeps(changed, results) {
+		const overlaps = new Set(results.filter(r => !!r).flatMap(r => [r].concat(this.rules.pair(r) || [])));
+		const special = new Set([this.sp, this.lr, this.pc].concat(Array.from(this.system)));
+		return changed.filter(name => {
+			const pair = this.rules.pair(name) || [];
+			return !special.has(name) && !overlaps.has(name) && !pair.some(r => overlaps.has(r)) && (this.printer.regs.get(name) || 0) > 1;
+		});
 	}
 
 	/**
@@ -513,6 +538,7 @@ export default class Lowering {
 			stack: stack ? { count: stack.count, min: stack.min } : variadic === null ? null : { count: -1, min: 0 },
 			defs: changed.concat(pair ? [ret] : []),
 			rets: result,
+			keeps: this.keeps(changed, result),
 		});
 		if (pair) {
 			// the result is in two registers

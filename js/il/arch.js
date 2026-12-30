@@ -17,6 +17,10 @@
  *   effect(il) => the replacement of the whole effect of the instruction; a `set` with copy: true
  *                 gives another name to a register, which is an argument only if it was one before
  *   packets => true when the first instruction of a packet has the RzIL of all of them
+ *   sizedPackets => true when the RzIL of a packet is asked to rizin (RZ_ANALYSIS_OP_MASK_INSN_PKT,
+ *                   see rizin.il_graph), because each instruction lifts the code from itself (i.e.
+ *                   tms320 c6x): the first instruction of a packet has the RzIL of the code it
+ *                   covers, delay slots included, and the others an empty one; implies packets
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
@@ -178,6 +182,20 @@ const HELPERS = {
 
 /* ---- rules of the architectures (asm.arch, asm.bits) ---- */
 
+// the flags of the address of the static data of the TMS320 C6x (b14): EABI, then TI COFF ($bss)
+const TMS320_STATIC_BASE = ['loc.__TI_STATIC_BASE', 'sym.__TI_STATIC_BASE', 'sym._bss'];
+
+// the address of the static data of the TMS320 C6x, or null when the binary has none.
+function tms320StaticBase() {
+	for (const name of TMS320_STATIC_BASE) {
+		const address = rizin.flag_offset(name);
+		if (address !== null) {
+			return address;
+		}
+	}
+	return null;
+}
+
 function rulesOf(arch, bits) {
 	switch (arch) {
 		case 'x86':
@@ -215,7 +233,7 @@ function rulesOf(arch, bits) {
 		case 'mips':
 			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')), rizin.config_bool('jsdec.il.mips.t9.entry'));
 		case 'tms320':
-			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'));
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'), tms320StaticBase());
 		case 'c166':
 			return C166(HELPERS);
 		case 'sh':
@@ -489,7 +507,11 @@ export default class ArchRules {
 	}
 
 	get packets() {
-		return !!this.rules.packets;
+		return !!this.rules.packets || this.sizedPackets;
+	}
+
+	get sizedPackets() {
+		return !!this.rules.sizedPackets;
 	}
 
 	/**

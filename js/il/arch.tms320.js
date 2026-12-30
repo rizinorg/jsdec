@@ -52,6 +52,16 @@
  * The compares (cmp, cmpb, cmpl) set z = is_zero(x - y) and c = !(x <=u y && x != y): they
  * are rewritten as x == y and y <=u x, so the conditions (i.e. hi = c && !z) are folded
  * into a single comparison of the operands.
+ *
+ * C6x (c62x, c64x, c67x, c674x, c66x): VLIW, with execute packets of parallel instructions and
+ * delayed branches. librz/arch/isa/tms320/c6x lifts each instruction with the code which runs
+ * from it until its effects have landed (the rest of its packet, the delay slots): the packets
+ * are asked to rizin (sizedPackets, see main.js splitPackets), so each one is lifted once. The
+ * return address is in b3 (=LR of the register profile; the compiler may copy it, i.e. to a13,
+ * before returning through the copy). b14 is the data page pointer: the C runtime sets it to
+ * the static base (__TI_STATIC_BASE, $bss in TI COFF), which it is at the start of the
+ * functions when jsdec.il.tms320.compiler.mode is true. The calling convention of rizin (a4,
+ * b4, a6, b6, ...; the result in a4) is the one of the TI compiler (SPRU187).
  */
 
 import statusBits from './statusbits.js';
@@ -270,7 +280,7 @@ const C28X_HALVES = new Map([
 	['xt', ['tl', 't']],
 ]);
 const C28X_HALF = 16;
-const C28X_SYSTEM = new Set(['st0', 'st1', 'ier', 'ifr', 'dbgier', 'intm', 'dbgm', 'vmap', 'page0', 'amode', 'objmode', 'm0m1map', 'xf', 'spa', 'eallow', 'idlestat', 'loop', 'dbgstat', 'rpc']);
+const C28X_SYSTEM = new Set(['st0', 'st1', 'ier', 'ifr', 'dbgier', 'intm', 'dbgm', 'vmap', 'page0', 'amode', 'objmode', 'm0m1map', 'xf', 'spa', 'eallow', 'idlestat', 'loop', 'dbgstat']);
 // the registers of the pointers which are arguments, then the free ones of the 16 bits values
 const C28X_POINTERS = ['xar4', 'xar5'];
 const C28X_DATA = ['al', 'ah', 'xar4', 'xar5'];
@@ -389,15 +399,18 @@ function c28x(h, compiler) {
 	};
 }
 
-function c6x(h) {
-	return { packets: true };
+function c6x(h, compiler, staticBase) {
+	// b14 is the data page pointer, set to the static base by the C runtime (SPRU187)
+	const dp = compiler && staticBase !== null ? [{ values: [{ name: 'b14', x: { op: 'bitv', bits: 32, value: BigInt(staticBase) } }] }] : [];
+	return { sizedPackets: true, entry: dp };
 }
 
 /**
  * @param {string} cpu - asm.cpu
  * @param {boolean} compiler - jsdec.il.tms320.compiler.mode: the modes of the C compiler are set
+ * @param {?bigint} staticBase - the address of the static data of the C6x (b14), or null
  */
-export default function tms320(h, cpu, compiler) {
+export default function tms320(h, cpu, compiler, staticBase) {
 	switch (cpu) {
 		case 'c54x':
 			return c54x(h, compiler);
@@ -410,7 +423,7 @@ export default function tms320(h, cpu, compiler) {
 		case 'c67x':
 		case 'c674x':
 		case 'c66x':
-			return c6x(h);
+			return c6x(h, compiler, staticBase);
 		default:
 			return {};
 	}

@@ -40,6 +40,10 @@ which means that the analysis plugin of `asm.arch` has an RzIL lifter.
 { name, entry, blocks: [{ address, jump?, fail?, cases?, ops: [{ offset, size, type, disasm, il, call?, ret?, jump?, delay? }] }] }
 ```
 
+With `rizin.il_graph(address, true)` (the rule `sizedPackets`, i.e. TMS320 C6x), the packets
+are lifted with `RZ_ANALYSIS_OP_MASK_INSN_PKT`: the first instruction of a packet has the RzIL
+of the code it covers, delay slots included, and the other instructions an empty one.
+
 The RzIL trees are plain javascript objects, with the field names of the RzIL ops:
 
 ```js

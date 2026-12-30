@@ -475,7 +475,9 @@ export default class SSA {
 			return false;
 		}
 		const entry = e => isVar(e) && e.name === this.lr && e.ver === 0;
-		const returnAddress = e => {
+		// the copies followed back to the entry value (i.e. tms320 c6x: a13 = b3; ...; _bg0 = a13; goto *_bg0)
+		const MAX_COPIES = 8;
+		const returnAddress = (e, depth = 0) => {
 			if (e && e.op === 'logand' && e.x && e.y && (e.x.op === 'bitv' || e.y.op === 'bitv')) {
 				// the lowest bits are not part of the address (i.e. arm/thumb, ppc)
 				e = e.y.op === 'bitv' ? e.x : e.y;
@@ -484,7 +486,7 @@ export default class SSA {
 				return true;
 			}
 			const def = isVar(e) ? this.defs.get(key(e.name, e.ver)) : null;
-			return !!def && def.kind === 'assign' && def.name === e.name && entry(def.x);
+			return !!def && def.kind === 'assign' && depth < MAX_COPIES && returnAddress(def.x, depth + 1);
 		};
 		let changed = false;
 		this.blocks.forEach(b => {
@@ -512,6 +514,7 @@ export default class SSA {
 		this.dominators();
 		this.placePhis();
 		this.rename();
+		this.preserved();
 		this.deadCode();
 	}
 
@@ -876,6 +879,8 @@ export default class SSA {
 	}
 
 	rename() {
+		// name#ver set by a call => version of the register before the call (see preserved)
+		this.kept = new Map();
 		const stacks = new Map();
 		const counter = new Map();
 		const top = name => {
@@ -923,7 +928,12 @@ export default class SSA {
 			block.phis.forEach(phi => define(phi, phi.name, pushed));
 			block.stmts.forEach(s => {
 				renameUses(s);
+				// the versions before the call of the registers which it can keep
+				const before = s.kind === 'call' && s.keeps ? new Map(s.keeps.map(name => [name, top(name)])) : null;
 				defsOf(s).forEach(name => define(s, name, pushed));
+				if (before) {
+					before.forEach((ver, name) => this.kept.set(key(name, s.vers[name]), ver));
+				}
 			});
 			renameUses(block.term);
 			for (const succ of this.succs.get(item.block)) {
@@ -940,6 +950,35 @@ export default class SSA {
 			work.push({ enter: false, pushed });
 			this.children.get(item.block).slice().reverse().forEach(c => work.push({ block: c, enter: true }));
 		}
+	}
+
+	/**
+	 * The reads of a register changed by a call (see lower.js keeps) are of the value before
+	 * the call: compiled code reads such a register only when it knows that the callee keeps
+	 * it (i.e. `movl xar7, *+xar4[2]; lcr c_strlen; movl xar4, @xar7` of the TI C28x).
+	 * Only the reads printed in the code change: the hidden registers, the outputs and the
+	 * registers live outside the function keep the value set by the call.
+	 */
+	preserved() {
+		if (!this.kept.size) {
+			return;
+		}
+		const resolve = node => {
+			// a register kept by more calls in a row
+			for (let ver = this.kept.get(key(node.name, node.ver)); ver !== undefined; ver = this.kept.get(key(node.name, node.ver))) {
+				node.ver = ver;
+				const def = this.defs.get(key(node.name, ver));
+				if (def && def.kind === 'assign' && def.bits) {
+					node.bits = def.bits;
+				}
+			}
+		};
+		this.blocks.forEach(block => {
+			block.phis.forEach(phi => phi.args.forEach(resolve));
+			block.stmts.concat(block.term ? [block.term] : []).forEach(s => {
+				inlineRoots(s).forEach(([o, k]) => visit(o[k], resolve));
+			});
+		});
 	}
 
 	/* ---- analysis ---- */

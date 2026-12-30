@@ -426,9 +426,10 @@ static RzILOpEffect *js_il_packet(RzCore *core, ut64 addr, const ut8 *buffer, ut
 
 /**
  * { offset, size, type, disasm, il, call?, ret?, jump?, delay? }; returns the instruction size or 0.
- * At the start of a packet (*covered <= addr), il is the RzIL of the packet and *covered is set
- * past the code it covers (see js_il_packet); the other instructions of the packet have an empty
- * il and no delay slots, which the RzIL of the packet already contains.
+ * Without covered, il is the RzIL of the instruction. With covered (the packets are lifted,
+ * see il_graph), at the start of a packet (*covered <= addr) il is the RzIL of the packet and
+ * *covered is set past the code it covers (see js_il_packet); the other instructions of the
+ * packet have an empty il and no delay slots, which the RzIL of the packet already contains.
  */
 static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue ops, st64 *index, ut64 *covered) {
 	ut8 buffer[JSDEC_IL_MAX_OP_SIZE];
@@ -438,15 +439,21 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 
 	RzAnalysisOp aop = { 0 };
 	rz_analysis_op_init(&aop);
-	int size = rz_analysis_op(core->analysis, &aop, addr, buffer, length, RZ_ANALYSIS_OP_MASK_DISASM);
+	int size = rz_analysis_op(core->analysis, &aop, addr, buffer, length, RZ_ANALYSIS_OP_MASK_DISASM | (covered ? 0 : RZ_ANALYSIS_OP_MASK_IL));
 	if (size < 1) {
 		rz_analysis_op_fini(&aop);
 		return 0;
 	}
-	bool first = *covered <= addr;
-	RzILOpEffect *il = first ? js_il_packet(core, addr, buffer, length, covered) : NULL;
+	bool first = !covered || *covered <= addr;
+	RzILOpEffect *il = NULL;
+	if (!covered) {
+		il = aop.il_op;
+		aop.il_op = NULL;
+	} else if (first) {
+		il = js_il_packet(core, addr, buffer, length, covered);
+	}
 	// the instruction is part of a packet, whose RzIL contains its delay slots
-	bool packed = !first || *covered > addr + (ut64)size;
+	bool packed = covered && (!first || *covered > addr + (ut64)size);
 
 	JSValue op = JS_NewObject(ctx);
 	js_set_ut64(ctx, op, "offset", addr);
@@ -473,8 +480,8 @@ static ut64 js_il_op(JSContext *ctx, RzCore *core, ut64 addr, ut64 end, JSValue 
 	return (ut64)size;
 }
 
-// { address, jump?, fail?, cases?: [{ value, jump }], ops }
-static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
+// { address, jump?, fail?, cases?: [{ value, jump }], ops }; with packets, see js_il_op.
+static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb, bool packets) {
 	JSValue block = JS_NewObject(ctx);
 	js_set_ut64(ctx, block, "address", bb->addr);
 	if (bb->jump != UT64_MAX) {
@@ -504,7 +511,7 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
 	// past the code covered by the RzIL of the last packet
 	ut64 covered = 0;
 	for (ut64 addr = bb->addr; addr < end;) {
-		ut64 size = js_il_op(ctx, core, addr, end, ops, &index, &covered);
+		ut64 size = js_il_op(ctx, core, addr, end, ops, &index, packets ? &covered : NULL);
 		if (!size) {
 			break;
 		}
@@ -516,13 +523,16 @@ static JSValue js_il_block(JSContext *ctx, RzCore *core, RzAnalysisBlock *bb) {
 
 /**
  * Returns the function at the current offset, or the one which starts at the address given as
- * argument (null when there is none), as
+ * first argument (null when there is none), as
  * { name, entry, blocks: [{ address, jump, fail, cases, ops: [{ offset, size, type, disasm, il }] }] }
- * with the blocks sorted by address.
+ * with the blocks sorted by address. When the second argument is true, the packets are lifted
+ * (RZ_ANALYSIS_OP_MASK_INSN_PKT, i.e. tms320 c6x): the first instruction of a packet has the
+ * RzIL of the code it covers and the others an empty one (see js_il_op).
  */
 RIZIN_NATIVE(il_graph) {
 	RzAnalysisFunction *fcn = NULL;
-	if (argc > 0) {
+	bool packets = argc > 1 && JS_ToBool(ctx, argv[1]) > 0;
+	if (argc > 0 && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
 		ut64 addr = 0;
 		if (!js_to_ut64(ctx, argv[0], &addr)) {
 			return JS_EXCEPTION;
@@ -550,7 +560,7 @@ RIZIN_NATIVE(il_graph) {
 	JSValue blocks = JS_NewArray(ctx);
 	st64 index = 0;
 	rz_pvector_foreach (sorted, it) {
-		js_array_push(ctx, blocks, &index, js_il_block(ctx, core, (RzAnalysisBlock *)*it));
+		js_array_push(ctx, blocks, &index, js_il_block(ctx, core, (RzAnalysisBlock *)*it, packets));
 	}
 	rz_pvector_free(sorted);
 
@@ -703,12 +713,16 @@ static bool callable_is_variadic(const RzCallable *callable) {
  */
 static RzCallable *callable_from_types(RzAnalysis *analysis, const char *fcn_name) {
 	RzTypeDB *typedb = rz_analysis_get_type_db(analysis);
-	char *name = rz_analysis_function_name_guess(typedb, fcn_name);
-	if (!name) {
-		name = rz_str_dup(fcn_name);
-	}
-	if (!name) {
+	// rz_analysis_function_name_guess() takes a char *, which it only reads
+	char *copy = rz_str_dup(fcn_name);
+	if (!copy) {
 		return NULL;
+	}
+	char *name = rz_analysis_function_name_guess(typedb, copy);
+	if (name) {
+		free(copy);
+	} else {
+		name = copy;
 	}
 	RzCallable *callable = rz_type_func_get(typedb, name);
 	free(name);

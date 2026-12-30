@@ -93,10 +93,10 @@ export default class RegisterUse {
 
 	graph(address) {
 		if (!this.graphs.has(address)) {
-			const graph = this.graphs.size < MAX_FUNCTIONS ? rizin.il_graph(address) : null;
+			const rules = this.createRules();
+			const graph = this.graphs.size < MAX_FUNCTIONS ? rizin.il_graph(address, rules.sizedPackets) : null;
 			let blocks = null;
 			if (graph) {
-				const rules = this.createRules();
 				rules.scan(graph.blocks.flatMap(b => b.ops.map(op => op.il)));
 				blocks = new Map(graph.blocks.map(b => [b.address, Object.assign({}, b, { ops: b.ops.map(op => Object.assign({}, op, { il: op.il ? directJump(op, rules.apply(op.il), rules) : null })) })]));
 			}
