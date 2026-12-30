@@ -241,7 +241,9 @@ class Block {
 			}
 			const owner = packet.find(x => x.call || x.ret) || packet[packet.length - 1];
 			const empty = packet.filter(x => x !== op && x !== owner);
-			if (!jump) {
+			if (!jump || packet.length === 1) {
+				// nothing to move: the instruction stays whole (i.e. a call of the tms320 c28x,
+				// whose push of the return address is part of the call)
 				ops.push(...packet);
 			} else if (owner === op && (!op.call || !list.length)) {
 				ops.push(...empty, op);

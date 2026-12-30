@@ -434,16 +434,20 @@ export default class Lowering {
 
 	/**
 	 * The registers changed by a call of the calling convention which the compiled code can
-	 * still read after it: the ones which hold values (no flags), except the results, the
-	 * registers which overlap them, the stack pointer, the link register, the program counter
-	 * and the system registers. A compiler reads such a register after a call only when it
-	 * knows that the callee does not change it (i.e. the TI ones, which allocate the registers
-	 * across the functions of a file), so the read is of the value before the call (see ssa.js).
+	 * still read after it, when the compiler knows that the callee keeps them (see arch.js
+	 * callsKeep): the ones which hold values (no flags), except the results, the registers
+	 * which overlap them, the stack pointer, the link register, the program counter and the
+	 * system registers. Such a read is of the value before the call (see ssa.js preserved).
+	 * Elsewhere none: after a call the code reads only results (i.e. the remainder in r1 of
+	 * the ARM __aeabi_idivmod).
 	 * @param {string[]} changed - the registers changed by the call
 	 * @param {string[]} results - the registers which can have the result
 	 * @returns {string[]}
 	 */
 	keeps(changed, results) {
+		if (!this.rules.callsKeep) {
+			return [];
+		}
 		const overlaps = new Set(results.filter(r => !!r).flatMap(r => [r].concat(this.rules.pair(r) || [])));
 		const special = new Set([this.sp, this.lr, this.pc].concat(Array.from(this.system)));
 		return changed.filter(name => {

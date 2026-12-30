@@ -49,9 +49,11 @@
  * al, ah, xar4 and xar5, the ones which are still free; the others are on the stack. The
  * result is in al, acc when it has 32 bits and xar4 when it is a pointer; xar1-xar3 are
  * saved by the called function.
- * The compares (cmp, cmpb, cmpl) set z = is_zero(x - y) and c = !(x <=u y && x != y): they
- * are rewritten as x == y and y <=u x, so the conditions (i.e. hi = c && !z) are folded
- * into a single comparison of the operands.
+ * The compares (cmp, cmpb, cmpl) set n = x <s y, z = x == y and c = !(x <=u y && x != y)
+ * (the lifter of rizin; older ones set z = is_zero(x - y)): they are rewritten as x == y and
+ * y <=u x, so the conditions (i.e. hi = c && !z) are folded into a single comparison of the
+ * operands. A RPT is lifted together with the instruction which it repeats, as a loop on
+ * rptc: rizin sizes its op to both (sizedPackets), so the repeated one is not lifted twice.
  *
  * C6x (c62x, c64x, c67x, c674x, c66x): VLIW, with execute packets of parallel instructions and
  * delayed branches. librz/arch/isa/tms320/c6x lifts each instruction with the code which runs
@@ -126,6 +128,7 @@ function c54x(h, compiler) {
 		registers: status.registers.concat(modes.registers, C54X_ACCUMULATORS.map(name => ({ name, bits: 64 }))),
 		entry: compiler ? [status.entry, modes.entry, { values: [{ name: 'sxm', x: { op: 'b1' } }] }] : [status.entry, modes.entry],
 		system: name => C54X_SYSTEM.has(name),
+		callsKeep: true,
 		effect: il => modes.effect(status.effect(widen(compiler ? compilerMode(il) : il))),
 		memory: { unit: 2, bits: 16 },
 	};
@@ -269,6 +272,7 @@ function c55x(h, compiler) {
 		parameters,
 		call,
 		clobbers: C55X_CLOBBERS,
+		callsKeep: true,
 		returned: (reg, isPointer, bits) => (isPointer || bits ? result(isPointer, bits) : reg),
 	};
 }
@@ -395,6 +399,9 @@ function c28x(h, compiler) {
 		parameters,
 		call,
 		clobbers: C28X_CLOBBERS,
+		callsKeep: true,
+		// a RPT is lifted with the instruction which it repeats
+		sizedPackets: true,
 		returned: (reg, isPointer, bits) => (isPointer || bits ? result(isPointer, bits) : reg),
 	};
 }
@@ -402,7 +409,7 @@ function c28x(h, compiler) {
 function c6x(h, compiler, staticBase) {
 	// b14 is the data page pointer, set to the static base by the C runtime (SPRU187)
 	const dp = compiler && staticBase !== null ? [{ values: [{ name: 'b14', x: { op: 'bitv', bits: 32, value: BigInt(staticBase) } }] }] : [];
-	return { sizedPackets: true, entry: dp };
+	return { sizedPackets: true, callsKeep: true, entry: dp };
 }
 
 /**

@@ -37,6 +37,10 @@
  *   keepsPairs => true when the instructions keep also the register of a pair, together with its
  *                 halves (see halves.js keptHalves): a pair is then returned as it is
  *   clobbers => the registers changed by a call which are not in the calling convention
+ *   callsKeep => true when the compiler reads after a call the registers which it knows that the
+ *                callee keeps, even if the calling convention lets the callee change them (i.e.
+ *                the TI ones, which allocate the registers across the functions of a file): such
+ *                a read is of the value before the call (see lower.js keeps and ssa.js preserved)
  *   returned(reg, isPointer, bits) => the register of the returned value, from the one of the calling
  *                                     convention and the type (bits is 0 when its size is unknown)
  *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
@@ -474,6 +478,10 @@ export default class ArchRules {
 
 	get clobbers() {
 		return this.rules.clobbers || [];
+	}
+
+	get callsKeep() {
+		return !!this.rules.callsKeep;
 	}
 
 	// the registers of the context with the ones added (or changed) by the rules.

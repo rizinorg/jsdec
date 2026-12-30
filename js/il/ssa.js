@@ -956,8 +956,9 @@ export default class SSA {
 	 * The reads of a register changed by a call (see lower.js keeps) are of the value before
 	 * the call: compiled code reads such a register only when it knows that the callee keeps
 	 * it (i.e. `movl xar7, *+xar4[2]; lcr c_strlen; movl xar4, @xar7` of the TI C28x).
-	 * Only the reads printed in the code change: the hidden registers, the outputs and the
-	 * registers live outside the function keep the value set by the call.
+	 * Only the reads printed in the code change: the hidden registers, the outputs, the
+	 * registers live outside the function and the value returned (a guess of the result, not
+	 * a read of the compiled code) keep the value set by the call.
 	 */
 	preserved() {
 		if (!this.kept.size) {
@@ -973,9 +974,10 @@ export default class SSA {
 				}
 			}
 		};
-		this.blocks.forEach(block => {
+		this.rpo.forEach(a => {
+			const block = this.blocks.get(a);
 			block.phis.forEach(phi => phi.args.forEach(resolve));
-			block.stmts.concat(block.term ? [block.term] : []).forEach(s => {
+			block.stmts.concat(block.term && block.term.kind !== 'return' ? [block.term] : []).forEach(s => {
 				inlineRoots(s).forEach(([o, k]) => visit(o[k], resolve));
 			});
 		});
