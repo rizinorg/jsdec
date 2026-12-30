@@ -456,6 +456,55 @@ function c28x(h, compiler) {
 	};
 }
 
+// the registers which the tms320-rs code can pass to a called function, unprinted
+const C2X_REGISTERS = ['acc', 'p', 't', 'ar0', 'ar1', 'ar2', 'ar3', 'ar4', 'ar5', 'ar6', 'ar7'];
+// the registers changed by a call: no register is saved by the called function
+const C2X_CLOBBERS = C2X_REGISTERS.concat(['c', 'ov', 'tc', 'arb', 'rptc']);
+// the modes and pointers which the code of the C runtime never changes (see c2x)
+const C2X_MODES = ['arp', 'dp', 'ovm', 'sxm', 'pm'];
+// width of the product shift mode (st1.PM)
+const C2X_PM_BITS = 2;
+
+/**
+ * C2x and C5x: the data memory is word addressed (16 bits words with 16 bits addresses), while
+ * the RzIL addresses count bytes (librz/arch/isa/tms320/c2x/c2x_il.c multiplies each data address
+ * by 2). The direct addressing is the page dp with the offset of the instruction, the
+ * indirect one the auxiliary register selected by arp: both are known when dp and arp are.
+ * The C compiler of these binaries (tms320-rs) allocates the parameters and the locals
+ * statically, in the page 0: the arguments are stored in memory, never in registers, the
+ * result is in acc and no register is saved by a call. Its startup code sets SXM = 1 and
+ * OVM = 0 before main, and its code never sets DP, ARP or PM: it runs with them at 0 (its
+ * statics are in the page 0, its indirect accesses use ar0 without a LARP). When
+ * jsdec.il.tms320.compiler.mode is true these are the values at the start of the functions,
+ * which the calls keep; otherwise they are unknown and the calls can change them.
+ * The data memory is not the program memory, which is the one of the binary (harvard).
+ * The C5x has also the accumulator buffer accb.
+ * @param {Object} h - the helpers of arch.js
+ * @param {boolean} compiler - jsdec.il.tms320.compiler.mode
+ * @param {string} cpu - c2x or c5x
+ */
+function c2x(h, compiler, cpu) {
+	const registers = cpu === 'c5x' ? C2X_REGISTERS.concat(['accb']) : C2X_REGISTERS;
+	const modes = [
+		{ name: 'sxm', x: { op: 'b1' } },
+		{ name: 'ovm', x: { op: 'b0' } },
+		{ name: 'pm', x: h.bitv(0n, C2X_PM_BITS) },
+		{ name: 'dp', x: h.bitv(0n, 16) },
+		{ name: 'arp', x: h.bitv(0n, 16) },
+	];
+	return {
+		entry: compiler ? [{ values: modes }] : [],
+		memory: { unit: 2, bits: 16 },
+		// the data memory is not the program memory of the binary
+		harvard: true,
+		// no argument in registers (see above)
+		parameters: args => (args.every(a => a.exact) ? args.map(a => Object.assign({}, a, { reg: null })) : args),
+		call: (info, isSet) => ({ args: [], hidden: registers.filter(isSet), variadic: null, result: ['acc'] }),
+		clobbers: (cpu === 'c5x' ? C2X_CLOBBERS.concat(['accb']) : C2X_CLOBBERS).concat(compiler ? [] : C2X_MODES),
+		returned: () => 'acc',
+	};
+}
+
 function c6x(h, compiler, staticBase) {
 	// b14 is the data page pointer, set to the static base by the C runtime (SPRU187)
 	const dp = compiler && staticBase !== null ? [{ values: [{ name: 'b14', x: { op: 'bitv', bits: 32, value: BigInt(staticBase) } }] }] : [];
@@ -475,6 +524,9 @@ export default function tms320(h, cpu, compiler, staticBase) {
 			return c55x(h, compiler);
 		case 'c28x':
 			return c28x(h, compiler);
+		case 'c2x':
+		case 'c5x':
+			return c2x(h, compiler, cpu);
 		case 'c62x':
 		case 'c64x':
 		case 'c67x':
