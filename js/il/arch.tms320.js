@@ -41,7 +41,9 @@
  * The flags (n, z, c, v, tc) are registers of the lifter already; st0 and st1 are only
  * read and written whole (push, pop, interrupts).
  * The C compiler runs with the overflow mode off (st0.OVM = 0), so the additions of acc
- * never saturate: OVM is assumed to be clear at the start of the functions when
+ * never saturate, and with the product shift mode st0.PM = 1, so the products are not
+ * shifted (SPRU514W, "Status Register Fields"; the sign extension mode SXM has no presumed
+ * value): OVM and PM are assumed to be these at the start of the functions when
  * jsdec.il.tms320.compiler.mode is true, and unknown otherwise.
  * The calling convention of the TI compiler (SPRU514, "Function Structure and Calling
  * Conventions") is by type, which the ones of rizin cannot describe: the first 32 bits
@@ -286,6 +288,8 @@ const C28X_HALVES = new Map([
 	['xt', ['tl', 't']],
 ]);
 const C28X_HALF = 16;
+// width of the product shift mode (st0.PM)
+const C28X_PM_BITS = 3;
 const C28X_SYSTEM = new Set(['st0', 'st1', 'ier', 'ifr', 'dbgier', 'intm', 'dbgm', 'vmap', 'page0', 'amode', 'objmode', 'm0m1map', 'xf', 'spa', 'eallow', 'idlestat', 'loop', 'dbgstat']);
 // the registers of the pointers which are arguments, then the free ones of the 16 bits values
 const C28X_POINTERS = ['xar4', 'xar5'];
@@ -434,7 +438,8 @@ function c28x(h, compiler) {
 		registers: halves.registers,
 		pair: halves.pair,
 		keepsPairs: halves.keepsPairs,
-		entry: compiler ? [{ values: [{ name: 'ovm', x: { op: 'b0' } }] }] : [],
+		// the modes of the C runtime (SPRU514W, "Status Register Fields"): OVM = 0, PM = 1
+		entry: compiler ? [{ values: [{ name: 'ovm', x: { op: 'b0' } }, { name: 'pm', x: h.bitv(1n, C28X_PM_BITS) }] }] : [],
 		system: name => C28X_SYSTEM.has(name),
 		effect: il => c28xInterrupt(il) || halves.effect(il),
 		set: flags,
