@@ -67,6 +67,14 @@
  *            of a function, used when it reads the whole register (status) or always, when
  *            there is no status; or a list of them; or a function of the address of the
  *            function (a BigInt) which returns them
+ *   labels => { [label]: { name?, args?, hidden?, results?, clobbers? } } the `goto label` effects
+ *             of the RzIL (an effect of the VM outside the code: i.e. a system call, see the labels
+ *             of RzAnalysisILConfig) which are calls of an intrinsic: name (the label when missing),
+ *             args the registers printed as its arguments, after the operands of the goto (an
+ *             effect rule can give them, as `args` of the goto node), hidden the registers which
+ *             it can read without printing them (the ones set before it are kept), results the
+ *             registers which can have its result and clobbers the other registers it changes;
+ *             the other labels are printed as a goto
  *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
  *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
  *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
@@ -482,6 +490,20 @@ export default class ArchRules {
 
 	get callsKeep() {
 		return !!this.rules.callsKeep;
+	}
+
+	/**
+	 * The intrinsic called by the `goto label` effect (see labels), or null.
+	 * @param {string} label - the label of the goto
+	 * @returns {?{ name: string, args: string[], hidden: string[], results: string[], clobbers: string[] }}
+	 */
+	label(label) {
+		const labels = this.rules.labels || {};
+		if (!Object.prototype.hasOwnProperty.call(labels, label)) {
+			return null;
+		}
+		const { name, args, hidden, results, clobbers } = labels[label];
+		return { name: name || label, args: args || [], hidden: hidden || [], results: results || [], clobbers: clobbers || [] };
 	}
 
 	// the registers of the context with the ones added (or changed) by the rules.

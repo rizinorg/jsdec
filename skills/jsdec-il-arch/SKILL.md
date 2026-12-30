@@ -99,6 +99,7 @@ Symptom and the hook which handles it (read an existing file which uses it first
 | known register values at the start | `entry` (or a function of the address) | `arch.mips.js` (t9) |
 | packets (one RzIL for many instructions) | `packets: true` | `arch.hexagon.js` |
 | packets lifted by rizin from each instruction (`RZ_ANALYSIS_OP_MASK_INSN_PKT`) | `sizedPackets: true` | `arch.tms320.js` (c6x) |
+| `goto <label>` of the RzIL (system calls, traps) printed as a goto | `labels: { <label>: { name, args, hidden, results, clobbers } }`; an `effect` rule can turn other IL into such a goto, with its operands in `args` | `arch.tms320.js` (c28x trap) |
 
 **Assumptions are options.** A rule which assumes something known only at runtime (the
 SuperH register bank, the TMS320 compiler modes, t9 = the function address on MIPS) is

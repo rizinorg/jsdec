@@ -1041,10 +1041,11 @@ export default class SSA {
 				s.args.forEach(used);
 			} else if (s.kind === 'call') {
 				inlineRoots(s).forEach(([o, k]) => visit(o[k], used));
-				// the hidden registers matter only when they can hold a stack address.
+				// the hidden registers matter only when they can hold a stack address, or when
+				// the call reads them (an intrinsic, see lower.js intrinsic).
 				(s.hidden || []).forEach(node => {
 					const def = this.defs.get(key(node.name, node.ver));
-					if (def && (def.kind !== 'assign' || mayBeAddress(def.x))) {
+					if (def && (s.readsHidden || def.kind !== 'assign' || mayBeAddress(def.x))) {
 						needed.add(key(node.name, node.ver));
 						mark(def);
 					}
@@ -1112,8 +1113,9 @@ export default class SSA {
 					continue;
 				}
 				const ver = s.vers[s.name];
-				// a hidden register of a call is a use only when it can hold a stack address.
-				const hidden = u => u.stmt.kind === 'call' && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
+				// a hidden register of a call is a use only when it can hold a stack address, or
+				// when the call reads it (an intrinsic).
+				const hidden = u => u.stmt.kind === 'call' && !u.stmt.readsHidden && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
 				const list = (uses.get(key(s.name, ver)) || []).filter(u => mayBeAddress(s.x) || !hidden(u));
 				if (this.propagateConstant(s, ver, list)) {
 					changed = true;

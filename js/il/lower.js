@@ -7,12 +7,14 @@
  * Statements:
  *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
  *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets, keeps? }
+ *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets, keeps?, readsHidden? }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack; rets are the
  *                                              registers which can have the result (the first one used);
  *                                              keeps are the defs which the code can still read
- *                                              after the call (see ssa.js preserved)
+ *                                              after the call (see ssa.js preserved);
+ *                                              readsHidden is true when the call reads the
+ *                                              hidden registers (an intrinsic, see intrinsic)
  *   { kind: 'live', uses }                     registers used by the code outside the function
  *                                              where the block jumps (only within ssa.js)
  *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
@@ -589,10 +591,45 @@ export default class Lowering {
 					this.opaque(e);
 				}
 				break;
+			case 'goto': {
+				const intrinsic = this.rules.label(e.label);
+				if (intrinsic) {
+					this.intrinsic(e, intrinsic);
+				} else {
+					this.opaque(e);
+				}
+				break;
+			}
 			default:
 				this.opaque(e);
 				break;
 		}
+	}
+
+	/**
+	 * A `goto label` of the RzIL which the rules describe as a call of an intrinsic (see
+	 * arch.js labels): [result =] name (operands of the goto, args); the registers set
+	 * before it which it can read (hidden) are kept, the ones it changes are not.
+	 * @param {Object} e - the goto effect, with the operands given by the rules in args
+	 * @param {{ name: string, args: string[], hidden: string[], results: string[], clobbers: string[] }} intrinsic
+	 */
+	intrinsic(e, { name, args, hidden, results, clobbers }) {
+		const changed = Array.from(new Set(results.concat(clobbers)));
+		this.push({
+			kind: 'call',
+			target: null,
+			name,
+			args: (e.args || []).map(clone).concat(args.map(variable)),
+			hidden: hidden.filter(r => this.defined.has(r) && !args.includes(r)).map(variable),
+			sp: null,
+			stack: null,
+			defs: changed,
+			rets: results,
+			keeps: [],
+			// the hidden registers are read (see ssa.js)
+			readsHidden: true,
+		});
+		changed.forEach(name => this.defined.delete(name));
 	}
 
 	/**

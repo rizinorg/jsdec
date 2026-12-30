@@ -54,6 +54,8 @@
  * y <=u x, so the conditions (i.e. hi = c && !z) are folded into a single comparison of the
  * operands. A RPT is lifted together with the instruction which it repeats, as a loop on
  * rptc: rizin sizes its op to both (sizedPackets), so the repeated one is not lifted twice.
+ * TRAP and INTR save the context and jump to their vector; the interrupt routine restores it,
+ * so they are calls of an intrinsic, __trap (vector), which keeps every register.
  *
  * C6x (c62x, c64x, c67x, c674x, c66x): VLIW, with execute packets of parallel instructions and
  * delayed branches. librz/arch/isa/tms320/c6x lifts each instruction with the code which runs
@@ -291,6 +293,47 @@ const C28X_DATA = ['al', 'ah', 'xar4', 'xar5'];
 // the flags, and the registers which are not saved by a called function
 const C28X_FLAGS = ['n', 'z', 'c', 'v', 'tc', 'ovc'];
 const C28X_CLOBBERS = ['acc', 'al', 'ah', 'p', 'pl', 'ph', 'xt', 'tl', 't', 'xar0', 'xar4', 'xar5', 'xar6', 'xar7'].concat(C28X_FLAGS);
+// the registers which an interrupt routine can read: the ones of the context it saves (their
+// halves are kept with them, see halves.js keptHalves)
+const C28X_CONTEXT = ['acc', 'p', 'xt', 'xar0', 'xar1', 'xar2', 'xar3', 'xar4', 'xar5', 'xar6', 'xar7', 'dp'];
+// the vector table when VMAP is set (SPRU430F, "Interrupt Vectors"); otherwise it is at 0
+const C28X_VECTORS_HIGH = 0x3fffc0n;
+
+/**
+ * TRAP #n and INTR (see c28x_take_interrupt of librz/arch/isa/tms320/c28x/c28x_il.c) save
+ * the context on the stack, read the vector n from the table which VMAP selects, at
+ * 0x3fffc0 + 2n or 2n, and jump to it: the interrupt routine restores the context (IRET),
+ * IER included, so for the code which follows it is a call of the vector which keeps every
+ * register. They become `goto trap` with the vector (see the labels of the rules); the IFR
+ * bit which INTR clears is kept.
+ * @param {Object} il - the RzIL of the instruction
+ * @returns {?Object} the replacement, or null when it is not an interrupt
+ */
+function c28xInterrupt(il) {
+	const list = il && il.op === 'seq' ? il.list : [];
+	const jmp = list[list.length - 1];
+	const vec = list[list.length - 2];
+	if (!jmp || jmp.op !== 'jmp' || !vec || vec.op !== 'set' || !vec.x || vec.x.op !== 'loadw') {
+		return null;
+	}
+	// ite (vmap) (high table) (low table), within the address of the vector
+	const find = e => {
+		if (!e || typeof e !== 'object') {
+			return null;
+		} else if (e.op === 'ite' && e.cond && e.cond.op === 'var' && e.cond.name === 'vmap') {
+			return e;
+		}
+		return ['x', 'y', 'key'].map(k => find(e[k])).find(x => !!x) || null;
+	};
+	const table = find(vec.x.key);
+	const isBitv = e => !!e && e.op === 'bitv';
+	if (!table || !isBitv(table.x) || !isBitv(table.y) || table.x.value !== C28X_VECTORS_HIGH + table.y.value) {
+		return null;
+	}
+	const vector = { op: 'bitv', bits: 8, value: table.y.value / 2n };
+	const ifr = list.filter(e => e.op === 'set' && e.name === 'ifr');
+	return { op: 'seq', list: ifr.concat([{ op: 'goto', label: 'trap', args: [vector] }]) };
+}
 
 function c28x(h, compiler) {
 	const halves = keptHalves(h, C28X_HALVES, C28X_HALF);
@@ -393,11 +436,13 @@ function c28x(h, compiler) {
 		keepsPairs: halves.keepsPairs,
 		entry: compiler ? [{ values: [{ name: 'ovm', x: { op: 'b0' } }] }] : [],
 		system: name => C28X_SYSTEM.has(name),
-		effect: halves.effect,
+		effect: il => c28xInterrupt(il) || halves.effect(il),
 		set: flags,
 		memory: { unit: 2, bits: 32 },
 		parameters,
 		call,
+		// TRAP and INTR call their vector (see c28xInterrupt), which keeps every register
+		labels: { trap: { name: '__trap', hidden: C28X_CONTEXT } },
 		clobbers: C28X_CLOBBERS,
 		callsKeep: true,
 		// a RPT is lifted with the instruction which it repeats
