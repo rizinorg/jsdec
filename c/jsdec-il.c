@@ -1075,6 +1075,16 @@ RIZIN_NATIVE(il_reloc_callee) {
  * when the binary has sections, because the maps of the writable segments can
  * be read only; the maps are used only without sections.
  */
+// Whether the memory is in one map, readable and not writable.
+static bool il_is_constant_map(RzCore *core, ut64 addr, ut64 size) {
+	if (addr > UT64_MAX - (size - 1)) {
+		return false;
+	}
+	RzIOMap *first = rz_io_map_get(core->io, addr);
+	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);
+	return first && first == last && (first->perm & RZ_PERM_R) && !(first->perm & RZ_PERM_W);
+}
+
 static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 	RzBinObject *obj = rz_bin_cur_object(core->bin);
 	const RzPVector *sections = obj ? rz_bin_object_get_sections_all(obj) : NULL;
@@ -1087,14 +1097,11 @@ static bool il_is_constant_memory(RzCore *core, ut64 addr, ut64 size) {
 		if (addr < section->vaddr || section->vsize < size || addr - section->vaddr > section->vsize - size) {
 			return false;
 		}
-		return (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W);
+		// the map too: a section which is not loaded can have the address of data (i.e. the
+		// .debug_* and build.attributes of a TI COFF, at 0, over the .bss of a tms320 c6x)
+		return (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_W) && il_is_constant_map(core, addr, size);
 	}
-	if (addr > UT64_MAX - (size - 1)) {
-		return false;
-	}
-	RzIOMap *first = rz_io_map_get(core->io, addr);
-	RzIOMap *last = rz_io_map_get(core->io, addr + size - 1);
-	return first && first == last && (first->perm & RZ_PERM_R) && !(first->perm & RZ_PERM_W);
+	return il_is_constant_map(core, addr, size);
 }
 
 /**

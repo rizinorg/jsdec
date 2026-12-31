@@ -408,14 +408,16 @@ export default class SSA {
 
 	/**
 	 * Keeps at the jumps outside the function only the registers whose writes would not
-	 * be visible, i.e. a0 = 0x1000: the other values are already part of the output.
+	 * be visible, i.e. a0 = 0x1000: the other values are already part of the output. A
+	 * phi is not output: a value carried around a loop and read only there and outside
+	 * the function would else be dropped with the loop's copy of it.
 	 */
 	keepHiddenWrites() {
 		const uses = this.uses();
 		const isHidden = e => {
 			const k = key(e.name, e.ver);
 			const def = this.defs.get(k);
-			return !!def && (def.kind === 'assign' || def.kind === 'phi') && uses.get(k).every(u => u.stmt.kind === 'live');
+			return !!def && (def.kind === 'assign' || def.kind === 'phi') && uses.get(k).every(u => u.stmt.kind === 'live' || u.stmt.kind === 'phi');
 		};
 		this.blocks.forEach(b => {
 			b.stmts.filter(s => s.kind === 'live').forEach(s => {
