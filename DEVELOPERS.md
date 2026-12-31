@@ -40,6 +40,10 @@ which means that the analysis plugin of `asm.arch` has an RzIL lifter.
 { name, entry, blocks: [{ address, jump?, fail?, cases?, ops: [{ offset, size, type, disasm, il, call?, ret?, jump?, delay? }] }] }
 ```
 
+With `rizin.il_graph(address, true)` (the rule `sizedPackets`, i.e. TMS320 C6x), the packets
+are lifted with `RZ_ANALYSIS_OP_MASK_INSN_PKT`: the first instruction of a packet has the RzIL
+of the code it covers, delay slots included, and the other instructions an empty one.
+
 The RzIL trees are plain javascript objects, with the field names of the RzIL ops:
 
 ```js
@@ -127,7 +131,9 @@ reference: keep it updated when a rule is added. The most used ones are:
 * `usesRegisters`: there is no calling convention, the arguments and the results are the
   registers which the functions really use (see `registers.js`);
 * `system(name)`: a register which controls the CPU, whose writes are never removed;
-* `harvard`: the data memory is not the memory of the binary.
+* `harvard`: the data memory is not the memory of the binary;
+* `volatile`: the data addresses whose reads can differ from the value written before
+  (memory mapped registers), which never get the constant of a store (`forward` in `ssa.js`).
 
 Some helpers are shared by more architectures:
 

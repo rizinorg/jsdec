@@ -841,6 +841,16 @@ function pure(e) {
 			return pure({ op: 'cast', bits, fill: { op: 'msb', x: low }, x: low });
 		}
 	}
+	if (n.op === 'shiftr' && (!n.fill || n.fill.op === 'b0') && isConst(y) && x && x.op === 'shiftl' && (!x.fill || x.fill.op === 'b0') && isConst(x.y) && x.y.value <= y.value) {
+		// (v << a) >> b (logical, b >= a) => (v >> (b - a)) & the lowest bits - b (i.e. tms320 c6x extu)
+		const bits = deepWidth(x.x);
+		const a = x.y.value;
+		const b = y.value;
+		if (bits && a > 0n && b < BigInt(bits)) {
+			const shifted = b > a ? pure({ op: 'shiftr', fill: { op: 'b0' }, x: x.x, y: bitv(b - a, y.bits) }) : x.x;
+			return pure({ op: 'logand', x: shifted, y: bitv(mask(bits - Number(b)), bits) });
+		}
+	}
 	const zero = e => isConst(e) && e.value === 0n;
 	if (zero(y) && ZERO_IDENTITY.has(n.op)) {
 		// x + 0 => x, x >> 0 => x

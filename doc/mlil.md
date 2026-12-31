@@ -148,8 +148,11 @@ Every statement has `address`, the instruction it comes from, and `text`, the li
 
 `dst`, `result` and the items of `clobbers` are `{ "var": id, "ver": n }` (`ver` only in
 SSA form). `name` is the name of the called function, or null; `result` is null when the
-result is not used; `clobbers` are the other registers changed by the call. RzIL has no
-calls, arguments or returns: the statements are the only layer above it.
+result is not used; `clobbers` are the other registers changed by the call. `target` is
+null for a call of an intrinsic: a `goto` to a label of the RzIL (an effect of the VM, i.e. a
+system call) which the rules of the architecture describe as a call, whose `name` is the
+intrinsic (i.e. `__trap` for TRAP and INTR of the TMS320C28x). RzIL has no calls,
+arguments or returns: the statements are the only layer above it.
 
 An `effect` is RzIL which jsdec does not lower (i.e. a branch inside an instruction);
 `cond`, when present, is the condition under which it is executed. Its RzIL has no

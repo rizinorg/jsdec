@@ -228,7 +228,8 @@ static void jsdec_config_register(RzConfig *cfg) {
 	rz_config_add_bool(cfg, "jsdec.il.mips.t9.entry", "MIPS: if true, t9 holds the address of the function at its start (PIC ABI).", true);
 	rz_config_add_integer(cfg, "jsdec.il.copy.return", "max statements of a return block which is copied in place of a goto (0: only the empty ones).", 2);
 	rz_config_add_integer(cfg, "jsdec.il.max.cluster", "max conditional blocks merged into one && / || condition (1: none).", 10);
-	rz_config_add_bool(cfg, "jsdec.il.tms320.compiler.mode", "TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS).", true);
+	rz_config_add_options(cfg, "jsdec.il.tms320.c2x.compiler", "TMS320 C2x/C5x: the C compiler of the code (ti: SPRU024, the arguments on the stack; tms320-rs: the arguments in static memory), see jsdec.il.tms320.compiler.mode.", "ti", "tms320-rs", NULL);
+	rz_config_add_bool(cfg, "jsdec.il.tms320.compiler.mode", "TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS, C28x OVM and PM, C2x/C5x the ones of jsdec.il.tms320.c2x.compiler) and the C6x b14 is the static base.", true);
 }
 
 /**

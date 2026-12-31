@@ -6,11 +6,17 @@
  *
  * Statements:
  *   { kind: 'assign', name, x, bits, local }  name = x (local: a variable of the instruction, setl)
- *   { kind: 'store', key, value, bits }        *(uintN_t *)key = value
- *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets }
+ *   { kind: 'store', key, value, bits, mem, unit? }
+ *                                              *(uintN_t *)key = value (mem and unit are the
+ *                                              ones of the RzIL store, see units in arch.js)
+ *   { kind: 'call', target, name, args, hidden, sp, stack, defs, rets, keeps?, readsHidden? }
  *                                              [ret =] target (args...); sp and stack are
  *                                              set when the arguments are on the stack; rets are the
- *                                              registers which can have the result (the first one used)
+ *                                              registers which can have the result (the first one used);
+ *                                              keeps are the defs which the code can still read
+ *                                              after the call (see ssa.js preserved);
+ *                                              readsHidden is true when the call reads the
+ *                                              hidden registers (an intrinsic, see intrinsic)
  *   { kind: 'live', uses }                     registers used by the code outside the function
  *                                              where the block jumps (only within ssa.js)
  *   { kind: 'effect', il, uses, defs, kept, cond? } any other effect, printed as it is; a branch
@@ -188,6 +194,9 @@ function removeLets(e, bind) {
 
 const variable = name => ({ op: 'var', name, kind: 'global' });
 
+// the memory of an access: its index and, in a word addressed memory, its unit (see units in arch.js)
+const memoryOf = e => Object.assign({ mem: e.mem || 0 }, e.unit ? { unit: e.unit } : {});
+
 export default class Lowering {
 	/**
 	 * @param {ILPrinter} printer - used for the widths of the expressions
@@ -209,6 +218,8 @@ export default class Lowering {
 		// all the arguments are on the stack (i.e. cdecl)
 		this.stackArgs = !!context.stack_args && regs.has(context.sp);
 		this.sp = context.sp;
+		this.lr = context.lr;
+		this.pc = context.pc;
 		this.callees = new Map();
 		// offset of a call => what is known about the function called through a relocated
 		// pointer (i.e. a GOT entry), found after the SSA (see main.js)
@@ -221,13 +232,13 @@ export default class Lowering {
 
 	/**
 	 * The value returned by the function: a pair of registers is made of its halves, which
-	 * are the registers set by the instructions (see arch.js pair).
+	 * are the registers set by the instructions (see arch.js pair), unless they keep it too.
 	 */
 	returnValue() {
 		if (!this.returned) {
 			return null;
 		}
-		const pair = this.rules.pair(this.returned);
+		const pair = this.rules.keepsPairs ? null : this.rules.pair(this.returned);
 		return pair ? { op: 'append', x: variable(pair[1]), y: variable(pair[0]) } : variable(this.returned);
 	}
 
@@ -422,9 +433,34 @@ export default class Lowering {
 			stack: this.stackArgs ? { count: known, min: info && info.nargs > 0 ? info.nargs : 0 } : null,
 			defs: this.clobbers.slice(),
 			rets: this.ret && !(info && info.exact && info.ret && info.ret.is_void) ? [this.ret] : [],
+			keeps: this.keeps(this.clobbers, this.ret ? [this.ret] : []),
 		});
 		this.clobbers.forEach(name => this.defined.delete(name));
 		this.splitResult(this.ret);
+	}
+
+	/**
+	 * The registers changed by a call of the calling convention which the compiled code can
+	 * still read after it, when the compiler knows that the callee keeps them (see arch.js
+	 * callsKeep): the ones which hold values (no flags), except the results, the registers
+	 * which overlap them, the stack pointer, the link register, the program counter and the
+	 * system registers. Such a read is of the value before the call (see ssa.js preserved).
+	 * Elsewhere none: after a call the code reads only results (i.e. the remainder in r1 of
+	 * the ARM __aeabi_idivmod).
+	 * @param {string[]} changed - the registers changed by the call
+	 * @param {string[]} results - the registers which can have the result
+	 * @returns {string[]}
+	 */
+	keeps(changed, results) {
+		if (!this.rules.callsKeep) {
+			return [];
+		}
+		const overlaps = new Set(results.filter(r => !!r).flatMap(r => [r].concat(this.rules.pair(r) || [])));
+		const special = new Set([this.sp, this.lr, this.pc].concat(Array.from(this.system)));
+		return changed.filter(name => {
+			const pair = this.rules.pair(name) || [];
+			return !special.has(name) && !overlaps.has(name) && !pair.some(r => overlaps.has(r)) && (this.printer.regs.get(name) || 0) > 1;
+		});
 	}
 
 	/**
@@ -513,6 +549,7 @@ export default class Lowering {
 			stack: stack ? { count: stack.count, min: stack.min } : variadic === null ? null : { count: -1, min: 0 },
 			defs: changed.concat(pair ? [ret] : []),
 			rets: result,
+			keeps: this.keeps(changed, result),
 		});
 		if (pair) {
 			// the result is in two registers
@@ -547,11 +584,11 @@ export default class Lowering {
 				break;
 			}
 			case 'store':
-				this.push({ kind: 'store', key: clone(e.key), value: clone(e.value), bits: 8 });
+				this.push(Object.assign({ kind: 'store', key: clone(e.key), value: clone(e.value), bits: 8 }, memoryOf(e)));
 				break;
 			case 'storew': {
 				const value = clone(e.value);
-				this.push({ kind: 'store', key: clone(e.key), value, bits: this.printer.width(value) });
+				this.push(Object.assign({ kind: 'store', key: clone(e.key), value, bits: this.printer.width(value) }, memoryOf(e)));
 				break;
 			}
 			case 'branch':
@@ -559,10 +596,45 @@ export default class Lowering {
 					this.opaque(e);
 				}
 				break;
+			case 'goto': {
+				const intrinsic = this.rules.label(e.label);
+				if (intrinsic) {
+					this.intrinsic(e, intrinsic);
+				} else {
+					this.opaque(e);
+				}
+				break;
+			}
 			default:
 				this.opaque(e);
 				break;
 		}
+	}
+
+	/**
+	 * A `goto label` of the RzIL which the rules describe as a call of an intrinsic (see
+	 * arch.js labels): [result =] name (operands of the goto, args); the registers set
+	 * before it which it can read (hidden) are kept, the ones it changes are not.
+	 * @param {Object} e - the goto effect, with the operands given by the rules in args
+	 * @param {{ name: string, args: string[], hidden: string[], results: string[], clobbers: string[] }} intrinsic
+	 */
+	intrinsic(e, { name, args, hidden, results, clobbers }) {
+		const changed = Array.from(new Set(results.concat(clobbers)));
+		this.push({
+			kind: 'call',
+			target: null,
+			name,
+			args: (e.args || []).map(clone).concat(args.map(variable)),
+			hidden: hidden.filter(r => this.defined.has(r) && !args.includes(r)).map(variable),
+			sp: null,
+			stack: null,
+			defs: changed,
+			rets: results,
+			keeps: [],
+			// the hidden registers are read (see ssa.js)
+			readsHidden: true,
+		});
+		changed.forEach(name => this.defined.delete(name));
 	}
 
 	/**
@@ -614,9 +686,9 @@ export default class Lowering {
 		if (!bits) {
 			return false;
 		}
-		const old = store.op === 'store' ? { op: 'load', mem: store.mem, key: clone(store.key) } : { op: 'loadw', mem: store.mem, key: clone(store.key), bits };
+		const old = Object.assign(store.op === 'store' ? { op: 'load', key: clone(store.key) } : { op: 'loadw', key: clone(store.key), bits }, memoryOf(store));
 		const ite = t ? { op: 'ite', cond: clone(e.cond), x: value, y: old } : { op: 'ite', cond: clone(e.cond), x: old, y: value };
-		this.push({ kind: 'store', key: clone(store.key), value: Fold.pure(ite), bits });
+		this.push(Object.assign({ kind: 'store', key: clone(store.key), value: Fold.pure(ite), bits }, memoryOf(store)));
 		return true;
 	}
 

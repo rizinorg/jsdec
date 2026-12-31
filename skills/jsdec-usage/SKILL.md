@@ -51,7 +51,7 @@ Set them with `e <name>=<value>` after the plugin is loaded:
 | `jsdec.il.max.cluster` | 10 | max conditional blocks merged into one `&&`/`||` condition (1: none) |
 | `jsdec.il.mips.t9.entry` | true | MIPS: t9 holds the function address at its start (PIC ABI) |
 | `jsdec.il.sh.fixed.bank` | true | SuperH: hide the r0-r7 bank checks in functions which do not write SR |
-| `jsdec.il.tms320.compiler.mode` | true | TMS320: assume the modes of the C compiler (CPL, SXM, ARMS) |
+| `jsdec.il.tms320.compiler.mode` | true | TMS320: assume the modes of the C compiler (CPL, SXM, ARMS, OVM) and the C6x b14 = static base |
 | `jsdec.debug` | false | show the exception instead of the crash message |
 | `scr.color` | | 0 for plain text |
 

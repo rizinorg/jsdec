@@ -22,6 +22,9 @@ const SYSTEM = [PSW, 'ICR', 'BIV', 'BTV', 'ISP', 'SYSCON'];
 // registers with the arguments of a call, four for the integers and four for the pointers
 const ARGS = ['d4', 'd5', 'd6', 'd7', 'a4', 'a5', 'a6', 'a7'];
 
+// the segment 0xF of the addresses is the one of the peripherals (their special function registers)
+const PERIPHERALS = [[0xf0000000, 0xffffffff]];
+
 // registers which are not saved by a call (the lower context)
 const CLOBBERS = ['d0', 'd1', 'd2', 'd3', 'a2', 'a3'].concat(ARGS);
 
@@ -160,6 +163,7 @@ export default function tricore(h) {
 		registers: status.registers,
 		entry: status.entry,
 		system: name => SYSTEM.includes(name),
+		volatile: PERIPHERALS,
 		effect,
 		set: flags,
 	};

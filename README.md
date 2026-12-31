@@ -104,7 +104,8 @@ jsdec.il.max.cluster           | max conditional blocks merged into one && / || 
 jsdec.il.read.constants        | if true, the loads from read-only memory (and the MIPS GOT) are replaced by their values.
 jsdec.il.mips.t9.entry         | MIPS: if true, t9 holds the address of the function at its start (PIC ABI).
 jsdec.il.sh.fixed.bank         | SuperH: if true, hides the r0-r7 bank checks in the functions which do not write SR.
-jsdec.il.tms320.compiler.mode  | TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS).
+jsdec.il.tms320.c2x.compiler   | TMS320 C2x/C5x: the C compiler of the code (ti: SPRU024, the arguments on the stack; tms320-rs: the arguments in static memory), see jsdec.il.tms320.compiler.mode.
+jsdec.il.tms320.compiler.mode  | TMS320: if true, the functions run in the modes of the C compiler (C54x CPL and SXM, C55x ARMS, C28x OVM and PM, C2x/C5x the ones of jsdec.il.tms320.c2x.compiler) and the C6x b14 is the static base.
 jsdec.debug                    | if true, shows the exception when jsdec crashes.
 jsdec.il.ssa.json              | if true, pddj returns the IL in SSA form (versions and phis).
 e scr.color                    | enables syntax colors.

@@ -17,6 +17,10 @@
  *   effect(il) => the replacement of the whole effect of the instruction; a `set` with copy: true
  *                 gives another name to a register, which is an argument only if it was one before
  *   packets => true when the first instruction of a packet has the RzIL of all of them
+ *   sizedPackets => true when the RzIL of a packet is asked to rizin (RZ_ANALYSIS_OP_MASK_INSN_PKT,
+ *                   see rizin.il_graph), because each instruction lifts the code from itself (i.e.
+ *                   tms320 c6x): the first instruction of a packet has the RzIL of the code it
+ *                   covers, delay slots included, and the others an empty one; implies packets
  *   args(names) => the registers which a caller sets for the arguments of a call
  *   parameters(args) => the arguments of the function (see signature.js), with the registers
  *                       where its caller puts them
@@ -30,7 +34,13 @@
  *                  result; isSet(reg) is true when the caller sets the register, il is the effect of
  *                  the call and clobbers, when present, replaces all the registers changed by it
  *   pair(name) => [low, high] when the register is a pair of them, or null
+ *   keepsPairs => true when the instructions keep also the register of a pair, together with its
+ *                 halves (see halves.js keptHalves): a pair is then returned as it is
  *   clobbers => the registers changed by a call which are not in the calling convention
+ *   callsKeep => true when the compiler reads after a call the registers which it knows that the
+ *                callee keeps, even if the calling convention lets the callee change them (i.e.
+ *                the TI ones, which allocate the registers across the functions of a file): such
+ *                a read is of the value before the call (see lower.js keeps and ssa.js preserved)
  *   returned(reg, isPointer, bits) => the register of the returned value, from the one of the calling
  *                                     convention and the type (bits is 0 when its size is unknown)
  *   isTailCall(slot) => true when the delay slot of a call makes the called function return to
@@ -57,6 +67,17 @@
  *            of a function, used when it reads the whole register (status) or always, when
  *            there is no status; or a list of them; or a function of the address of the
  *            function (a BigInt) which returns them
+ *   labels => { [label]: { name?, args?, hidden?, results?, clobbers? } } the `goto label` effects
+ *             of the RzIL (an effect of the VM outside the code: i.e. a system call, see the labels
+ *             of RzAnalysisILConfig) which are calls of an intrinsic: name (the label when missing),
+ *             args the registers printed as its arguments, after the operands of the goto (an
+ *             effect rule can give them, as `args` of the goto node), hidden the registers which
+ *             it can read without printing them (the ones set before it are kept), results the
+ *             registers which can have its result and clobbers the other registers it changes;
+ *             the other labels are printed as a goto
+ *   volatile => [[first, last]] the data addresses (in units of the memory, see memory) where
+ *               a read can differ from the value written before (i.e. memory mapped registers):
+ *               their loads never get the value of a store (see forward in ssa.js)
  *   memory => { unit, bits } when the data memory is word addressed: the RzIL addresses count
  *             bytes, the data addresses count units of `unit` bytes and have `bits` bits
  *             (i.e. the 16 bits word addresses of the TMS320C54x, or the registers of the
@@ -176,6 +197,20 @@ const HELPERS = {
 
 /* ---- rules of the architectures (asm.arch, asm.bits) ---- */
 
+// the flags of the address of the static data of the TMS320 C6x (b14): EABI, then TI COFF ($bss)
+const TMS320_STATIC_BASE = ['loc.__TI_STATIC_BASE', 'sym.__TI_STATIC_BASE', 'sym._bss'];
+
+// the address of the static data of the TMS320 C6x, or null when the binary has none.
+function tms320StaticBase() {
+	for (const name of TMS320_STATIC_BASE) {
+		const address = rizin.flag_offset(name);
+		if (address !== null) {
+			return address;
+		}
+	}
+	return null;
+}
+
 function rulesOf(arch, bits) {
 	switch (arch) {
 		case 'x86':
@@ -213,7 +248,7 @@ function rulesOf(arch, bits) {
 		case 'mips':
 			return MIPS(HELPERS, bits, rizin.cc_default(), rizin.config_bool('cfg.bigendian'), rizin.config_int('analysis.gp'), /micro/.test(rizin.config_string('asm.cpu')), rizin.config_bool('jsdec.il.mips.t9.entry'));
 		case 'tms320':
-			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'));
+			return TMS320(HELPERS, rizin.config_string('asm.cpu'), rizin.config_bool('jsdec.il.tms320.compiler.mode'), tms320StaticBase(), rizin.config_string('jsdec.il.tms320.c2x.compiler'));
 		case 'c166':
 			return C166(HELPERS);
 		case 'sh':
@@ -351,6 +386,42 @@ function units(e, memory) {
 	return visit(e);
 }
 
+/**
+ * Renames the locals of an instruction (setl) which have the name of a register (i.e. the
+ * t of the TMS320C28x banz, which is not the register t): the decompiler knows the
+ * variables by their names, so the local would be the register.
+ */
+function renameLocals(il, registers) {
+	const renamed = new Map();
+	const rename = name => {
+		if (!renamed.has(name)) {
+			let unique = name;
+			for (let i = 2; registers.has(unique); i++) {
+				unique = name + '_' + i;
+			}
+			renamed.set(name, unique);
+		}
+		return renamed.get(name);
+	};
+	const visit = n => {
+		if (!n || typeof n !== 'object') {
+			return n;
+		} else if (Array.isArray(n)) {
+			return n.map(visit);
+		}
+		const copy = {};
+		Object.keys(n).forEach(k => {
+			copy[k] = k === 'op' ? n[k] : visit(n[k]);
+		});
+		const isLocal = (n.op === 'set' && n.local) || (n.op === 'var' && n.kind === 'local');
+		if (isLocal && registers.has(n.name)) {
+			copy.name = rename(n.name);
+		}
+		return copy;
+	};
+	return visit(il);
+}
+
 // marks the names of the variables whose value does not exist anymore (see apply).
 const OVERWRITTEN = '@';
 
@@ -362,6 +433,8 @@ export default class ArchRules {
 	constructor(arch, bits) {
 		this.bits = bits;
 		this.rules = rulesOf(arch, bits);
+		// names of the registers of the context (see registers and renameLocals)
+		this.registerNames = new Set();
 	}
 
 	// registers set by a caller, from the ones of the calling convention.
@@ -409,15 +482,40 @@ export default class ArchRules {
 		return this.rules.pair ? this.rules.pair(name) : null;
 	}
 
+	// the register of a pair is kept with its halves (see halves.js keptHalves)
+	get keepsPairs() {
+		return !!this.rules.keepsPairs;
+	}
+
 	get clobbers() {
 		return this.rules.clobbers || [];
+	}
+
+	get callsKeep() {
+		return !!this.rules.callsKeep;
+	}
+
+	/**
+	 * The intrinsic called by the `goto label` effect (see labels), or null.
+	 * @param {string} label - the label of the goto
+	 * @returns {?{ name: string, args: string[], hidden: string[], results: string[], clobbers: string[] }}
+	 */
+	label(label) {
+		const labels = this.rules.labels || {};
+		if (!Object.prototype.hasOwnProperty.call(labels, label)) {
+			return null;
+		}
+		const { name, args, hidden, results, clobbers } = labels[label];
+		return { name: name || label, args: args || [], hidden: hidden || [], results: results || [], clobbers: clobbers || [] };
 	}
 
 	// the registers of the context with the ones added (or changed) by the rules.
 	registers(regs) {
 		const rules = new Map((this.rules.registers || []).map(r => [r.name, r]));
 		const known = new Set(regs.map(r => r.name));
-		return regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
+		const all = regs.map(r => (rules.has(r.name) ? Object.assign({}, r, rules.get(r.name)) : r)).concat([...rules.values()].filter(r => !known.has(r.name)));
+		this.registerNames = new Set(all.map(r => r.name));
+		return all;
 	}
 
 	get entry() {
@@ -426,6 +524,11 @@ export default class ArchRules {
 
 	get harvard() {
 		return !!this.rules.harvard;
+	}
+
+	// true when the data address is volatile (i.e. a memory mapped register)
+	isVolatile(address) {
+		return (this.rules.volatile || []).some(([first, last]) => address >= BigInt(first) && address <= BigInt(last));
 	}
 
 	// bytes of each data address (see units)
@@ -442,7 +545,11 @@ export default class ArchRules {
 	}
 
 	get packets() {
-		return !!this.rules.packets;
+		return !!this.rules.packets || this.sizedPackets;
+	}
+
+	get sizedPackets() {
+		return !!this.rules.sizedPackets;
 	}
 
 	/**
@@ -468,6 +575,9 @@ export default class ArchRules {
 	apply(il) {
 		if (!il) {
 			return il;
+		}
+		if (this.registerNames.size) {
+			il = renameLocals(il, this.registerNames);
 		}
 		const { variable, set, effect } = this.rules;
 		if (variable) {

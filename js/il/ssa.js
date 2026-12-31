@@ -131,6 +131,8 @@ function substitute(e, name, ver, value) {
 	return n;
 }
 
+const isConstant = e => !!e && (e.op === 'bitv' || e.op === 'b0' || e.op === 'b1');
+
 // cheap expressions are inlined in every use (i.e. x, 1, x + 1).
 function isCheap(e) {
 	const leaf = x => x && (isVar(x) || x.op === 'bitv' || x.op === 'b0' || x.op === 'b1');
@@ -271,6 +273,9 @@ export default class SSA {
 		this.stackBias = BigInt(context.stackBias || 0);
 		// isFunction(address) => true when a function starts there
 		this.isFunction = context.isFunction || (() => false);
+		// isVolatile(address) => true when a read of the data address can differ from the value
+		// written there before (i.e. a memory mapped register, see volatile in arch.js)
+		this.isVolatile = context.isVolatile || (() => false);
 		// width of the addresses
 		this.addressBits = context.mem_key_bits || context.pc_bits || 32;
 		// bits of each address of the memory: 8, unless it is word addressed (see units in arch.js)
@@ -403,14 +408,16 @@ export default class SSA {
 
 	/**
 	 * Keeps at the jumps outside the function only the registers whose writes would not
-	 * be visible, i.e. a0 = 0x1000: the other values are already part of the output.
+	 * be visible, i.e. a0 = 0x1000: the other values are already part of the output. A
+	 * phi is not output: a value carried around a loop and read only there and outside
+	 * the function would else be dropped with the loop's copy of it.
 	 */
 	keepHiddenWrites() {
 		const uses = this.uses();
 		const isHidden = e => {
 			const k = key(e.name, e.ver);
 			const def = this.defs.get(k);
-			return !!def && (def.kind === 'assign' || def.kind === 'phi') && uses.get(k).every(u => u.stmt.kind === 'live');
+			return !!def && (def.kind === 'assign' || def.kind === 'phi') && uses.get(k).every(u => u.stmt.kind === 'live' || u.stmt.kind === 'phi');
 		};
 		this.blocks.forEach(b => {
 			b.stmts.filter(s => s.kind === 'live').forEach(s => {
@@ -475,7 +482,9 @@ export default class SSA {
 			return false;
 		}
 		const entry = e => isVar(e) && e.name === this.lr && e.ver === 0;
-		const returnAddress = e => {
+		// the copies followed back to the entry value (i.e. tms320 c6x: a13 = b3; ...; _bg0 = a13; goto *_bg0)
+		const MAX_COPIES = 8;
+		const returnAddress = (e, depth = 0) => {
 			if (e && e.op === 'logand' && e.x && e.y && (e.x.op === 'bitv' || e.y.op === 'bitv')) {
 				// the lowest bits are not part of the address (i.e. arm/thumb, ppc)
 				e = e.y.op === 'bitv' ? e.x : e.y;
@@ -484,7 +493,7 @@ export default class SSA {
 				return true;
 			}
 			const def = isVar(e) ? this.defs.get(key(e.name, e.ver)) : null;
-			return !!def && def.kind === 'assign' && def.name === e.name && entry(def.x);
+			return !!def && def.kind === 'assign' && depth < MAX_COPIES && returnAddress(def.x, depth + 1);
 		};
 		let changed = false;
 		this.blocks.forEach(b => {
@@ -512,6 +521,7 @@ export default class SSA {
 		this.dominators();
 		this.placePhis();
 		this.rename();
+		this.preserved();
 		this.deadCode();
 	}
 
@@ -520,9 +530,10 @@ export default class SSA {
 	 * temporaries (which are not registers): [{ name, bits, size }]; size is set for the
 	 * arrays (objects known only by their address). The stack variables come first, sorted
 	 * by their offset (the ones of an aligned stack pointer after the others, by anchor),
-	 * then the temporaries sorted by name.
+	 * then the temporaries sorted by name. With printed (a set of block addresses), only
+	 * the variables of those blocks.
 	 */
-	variables() {
+	variables(printed = null) {
 		const names = new Set();
 		// name => bits
 		const temporaries = new Map();
@@ -549,8 +560,9 @@ export default class SSA {
 			}
 			Object.keys(e).forEach(k => k !== 'op' && found(e[k]));
 		};
-		this.blocks.forEach(b =>
-			b.stmts.concat(b.term ? [b.term] : []).forEach(s => {
+		this.blocks.forEach((b, address) =>
+			// a block dropped by the folding of its branch (see main.js unreached) declares nothing
+			(printed && !printed.has(address) ? [] : b.stmts.concat(b.term ? [b.term] : [])).forEach(s => {
 				defsOf(s).forEach(n => names.add(n));
 				if (s.kind === 'assign') {
 					temporary(s.name, s.bits || this.printer.width(s.x));
@@ -583,13 +595,94 @@ export default class SSA {
 	simplify() {
 		for (let i = 0; i < 16; i++) {
 			const inlined = this.inline();
-			const changed = this.extensions() || inlined;
+			const forwarded = this.forward();
+			const changed = this.extensions() || inlined || forwarded;
 			// the inlining can leave unused definitions, which can block the next inlining.
 			this.deadCode();
 			if (!changed) {
 				break;
 			}
 		}
+	}
+
+	/**
+	 * Store-to-load forwarding: a load of a constant address written by an earlier store of a
+	 * constant of the same width is that constant (i.e. a status register loaded from the word
+	 * where the code has just written it). The store is searched backwards in the block of the
+	 * load and in its only predecessors; it is used when nothing between the two can change
+	 * that memory (a store which may alias it, a call, an effect). Only constants are copied:
+	 * a copied variable would get one more use, which can keep it as a temporary, and the
+	 * stack slots are left to StackVariables. The stores are kept, and the volatile addresses
+	 * (memory mapped registers) are never forwarded.
+	 * Returns true when something changed.
+	 */
+	forward() {
+		let changed = false;
+		const isLoad = e => !!e && (e.op === 'load' || e.op === 'loadw');
+		// the store which the load at j of the block reads, or null
+		const source = (load, block, j) => {
+			const address = decompose(load.key);
+			if (address.base || this.isVolatile(address.offset)) {
+				return null;
+			}
+			const bits = load.op === 'load' ? 8 : load.bits;
+			const read = [{ key: load.key, bits }];
+			const seen = new Set();
+			let a = block;
+			let stmts = this.blocks.get(a).stmts.slice(0, j);
+			for (;;) {
+				seen.add(a);
+				for (let k = stmts.length - 1; k >= 0; k--) {
+					const s = stmts[k];
+					const same = s.kind === 'store' && s.bits === bits && s.mem === (load.mem || 0) && s.unit === load.unit && Fold.equal(s.key, load.key);
+					if (same) {
+						return isConstant(s.value) ? s.value : null;
+					}
+					if (this.clobbersMemory(s, read)) {
+						return null;
+					}
+				}
+				const preds = this.preds.get(a) || [];
+				if (a === this.entry || preds.length !== 1 || seen.has(preds[0])) {
+					return null;
+				}
+				a = preds[0];
+				stmts = this.blocks.get(a).stmts;
+			}
+		};
+		const rewrite = (e, block, j) => {
+			if (!e || typeof e !== 'object' || isVar(e)) {
+				return e;
+			}
+			let n = e;
+			Object.keys(e).forEach(k => {
+				const x = k === 'op' ? e[k] : rewrite(e[k], block, j);
+				if (x !== e[k]) {
+					n = n === e ? (Array.isArray(e) ? e.slice() : Object.assign({}, e)) : n;
+					n[k] = x;
+				}
+			});
+			if (!isLoad(n)) {
+				return n;
+			}
+			const value = source(n, block, j);
+			if (!value) {
+				return n;
+			}
+			changed = true;
+			return clone(value);
+		};
+		for (const a of this.rpo) {
+			const block = this.blocks.get(a);
+			const all = block.stmts.concat(block.term ? [block.term] : []);
+			all.forEach((s, j) => inlineRoots(s).forEach(([o, k]) => {
+				const x = rewrite(o[k], a, j);
+				if (x !== o[k]) {
+					o[k] = Fold.pure(x);
+				}
+			}));
+		}
+		return changed;
 	}
 
 	/**
@@ -874,6 +967,8 @@ export default class SSA {
 	}
 
 	rename() {
+		// name#ver set by a call => version of the register before the call (see preserved)
+		this.kept = new Map();
 		const stacks = new Map();
 		const counter = new Map();
 		const top = name => {
@@ -921,7 +1016,12 @@ export default class SSA {
 			block.phis.forEach(phi => define(phi, phi.name, pushed));
 			block.stmts.forEach(s => {
 				renameUses(s);
+				// the versions before the call of the registers which it can keep
+				const before = s.kind === 'call' && s.keeps ? new Map(s.keeps.map(name => [name, top(name)])) : null;
 				defsOf(s).forEach(name => define(s, name, pushed));
+				if (before) {
+					before.forEach((ver, name) => this.kept.set(key(name, s.vers[name]), ver));
+				}
 			});
 			renameUses(block.term);
 			for (const succ of this.succs.get(item.block)) {
@@ -938,6 +1038,37 @@ export default class SSA {
 			work.push({ enter: false, pushed });
 			this.children.get(item.block).slice().reverse().forEach(c => work.push({ block: c, enter: true }));
 		}
+	}
+
+	/**
+	 * The reads of a register changed by a call (see lower.js keeps) are of the value before
+	 * the call: compiled code reads such a register only when it knows that the callee keeps
+	 * it (i.e. `movl xar7, *+xar4[2]; lcr c_strlen; movl xar4, @xar7` of the TI C28x).
+	 * Only the reads printed in the code change: the hidden registers, the outputs, the
+	 * registers live outside the function and the value returned (a guess of the result, not
+	 * a read of the compiled code) keep the value set by the call.
+	 */
+	preserved() {
+		if (!this.kept.size) {
+			return;
+		}
+		const resolve = node => {
+			// a register kept by more calls in a row
+			for (let ver = this.kept.get(key(node.name, node.ver)); ver !== undefined; ver = this.kept.get(key(node.name, node.ver))) {
+				node.ver = ver;
+				const def = this.defs.get(key(node.name, ver));
+				if (def && def.kind === 'assign' && def.bits) {
+					node.bits = def.bits;
+				}
+			}
+		};
+		this.rpo.forEach(a => {
+			const block = this.blocks.get(a);
+			block.phis.forEach(phi => phi.args.forEach(resolve));
+			block.stmts.concat(block.term && block.term.kind !== 'return' ? [block.term] : []).forEach(s => {
+				inlineRoots(s).forEach(([o, k]) => visit(o[k], resolve));
+			});
+		});
 	}
 
 	/* ---- analysis ---- */
@@ -998,10 +1129,11 @@ export default class SSA {
 				s.args.forEach(used);
 			} else if (s.kind === 'call') {
 				inlineRoots(s).forEach(([o, k]) => visit(o[k], used));
-				// the hidden registers matter only when they can hold a stack address.
+				// the hidden registers matter only when they can hold a stack address, or when
+				// the call reads them (an intrinsic, see lower.js intrinsic).
 				(s.hidden || []).forEach(node => {
 					const def = this.defs.get(key(node.name, node.ver));
-					if (def && (def.kind !== 'assign' || mayBeAddress(def.x))) {
+					if (def && (s.readsHidden || def.kind !== 'assign' || mayBeAddress(def.x))) {
 						needed.add(key(node.name, node.ver));
 						mark(def);
 					}
@@ -1069,8 +1201,9 @@ export default class SSA {
 					continue;
 				}
 				const ver = s.vers[s.name];
-				// a hidden register of a call is a use only when it can hold a stack address.
-				const hidden = u => u.stmt.kind === 'call' && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
+				// a hidden register of a call is a use only when it can hold a stack address, or
+				// when the call reads it (an intrinsic).
+				const hidden = u => u.stmt.kind === 'call' && !u.stmt.readsHidden && !inlineRoots(u.stmt).some(([o, k]) => reads(o[k]).has(s.name));
 				const list = (uses.get(key(s.name, ver)) || []).filter(u => mayBeAddress(s.x) || !hidden(u));
 				if (this.propagateConstant(s, ver, list)) {
 					changed = true;

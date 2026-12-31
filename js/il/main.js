@@ -133,9 +133,19 @@ function stackNames() {
 		.map(v => [BigInt(v.stack), v.name]));
 }
 
+// true when the expression or effect accesses the memory (load or store).
+function accessesMemory(e) {
+	if (!e || typeof e !== 'object') {
+		return false;
+	}
+	return ['load', 'loadw', 'store', 'storew'].includes(e.op) || Object.keys(e).some(k => k !== 'op' && accessesMemory(e[k]));
+}
+
 /**
  * Resolves the destination of the final jump of an instruction when it is a
  * local variable: set NIA (x); jmp (var NIA) => jmp (x). Returns a new object.
+ * The effects between them (i.e. the delay slots of the tms320 c6x) stay, when they
+ * change neither the local nor what x reads.
  */
 function resolveJump(il) {
 	const list = flatten(il);
@@ -145,7 +155,14 @@ function resolveJump(il) {
 	}
 	const index = list.findLastIndex(e => e.op === 'set' && e.local && e.name === jmp.dst.name);
 	const rest = index < 0 ? [] : list.slice(index + 1, -1);
-	if (index < 0 || !rest.every(isNop)) {
+	if (index < 0) {
+		return il;
+	}
+	const name = jmp.dst.name;
+	const read = reads(list[index].x);
+	const memory = accessesMemory(list[index].x);
+	const keeps = e => isNop(e) || (!hasJump(e) && !reads(e).has(name) && ![...writes(e)].some(n => n === name || read.has(n)) && !(memory && accessesMemory(e)));
+	if (!rest.every(keeps)) {
 		return il;
 	}
 	// the other constants of the instruction (i.e. its address)
@@ -157,7 +174,7 @@ function resolveJump(il) {
 		}
 	});
 	const dst = Fold.pure(replaceVars(list[index].x, constants));
-	return { op: 'seq', list: list.slice(0, index).concat([Object.assign({}, jmp, { dst })]) };
+	return { op: 'seq', list: list.slice(0, index).concat(rest.filter(e => !isNop(e)), [Object.assign({}, jmp, { dst })]) };
 }
 
 
@@ -207,7 +224,9 @@ class Block {
 	/**
 	 * The jump of a packet is moved from its first instruction, which has the RzIL
 	 * of the whole packet, to the call or to the last instruction of the packet;
-	 * the other effects (i.e. the arguments of the call) stay before it.
+	 * the other effects (i.e. the arguments of the call) stay before it. The instruction
+	 * with the jump ends the packet, after the empty ones (i.e. the delay slots of the
+	 * tms320 c6x, which the RzIL of the packet contains).
 	 */
 	splitPackets() {
 		const isEmpty = op => !!op.il && !op.synthetic && flatten(op.il).every(isNop);
@@ -221,12 +240,16 @@ class Block {
 				packet.push(this.ops[++i]);
 			}
 			const owner = packet.find(x => x.call || x.ret) || packet[packet.length - 1];
-			if (!jump || !list.length || (owner === op && !op.call)) {
+			const empty = packet.filter(x => x !== op && x !== owner);
+			if (!jump || packet.length === 1) {
+				// nothing to move: the instruction stays whole (i.e. a call of the tms320 c28x,
+				// whose push of the return address is part of the call)
 				ops.push(...packet);
-				continue;
+			} else if (owner === op && (!op.call || !list.length)) {
+				ops.push(...empty, op);
+			} else {
+				ops.push(Object.assign({}, op, { call: false, il: { op: 'seq', list } }), ...empty, Object.assign({}, owner, { il: jump }));
 			}
-			ops.push(Object.assign({}, op, { call: false, il: { op: 'seq', list } }));
-			ops.push(...packet.filter(x => x !== op || x === owner).map(x => (x === owner ? Object.assign({}, x, { il: jump }) : x)));
 		}
 		this.ops = ops;
 	}
@@ -600,7 +623,7 @@ class Decompiler {
 			this.printer.setParams(this.signature.names);
 			context = Object.assign({}, context, { registers, outputs: results.slice(1) });
 		}
-		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction });
+		context = Object.assign({}, context, { returned: this.returned, returnsVoid: this.signature.returnsVoid, returnsUnknown: !this.signature.ret && !registers, params: this.signature.stack, stackNames: stackNames(), stackBias: rules.stackBias, addressUnit: rules.addressUnit, isFunction, isVolatile: address => rules.isVolatile(address) });
 		const lowering = new Lowering(this.printer, Object.assign({}, context, { args: rules.args(context.args || []) }), new Set(Array.from(system).filter(name => used.has(name))), rules);
 		this.blocks.forEach(b => lowering.block(b));
 		this.setEntryValues(rules.entry);
@@ -816,6 +839,8 @@ class Decompiler {
 			[block.jump, block.fail].forEach(x => x !== undefined && work.add(x));
 		}
 		const unreached = Array.from(this.blocks.keys()).filter(a => found.has(a));
+		// the blocks of the code, whose variables are declared (see locals)
+		this.printedBlocks = new Set([...reachable, ...found]);
 		// the blocks are printed in this order, so only the other successors need a goto.
 		unreached.forEach((a, i) => this.jumps(a, unreached[i + 1]).forEach(x => this.labels.add(x)));
 		return unreached;
@@ -1042,10 +1067,11 @@ class Decompiler {
 		return returns ? this.printer.regs.get(this.returned) || 0 : 0;
 	}
 
-	// the variables of the function which are not arguments (see ssa.variables).
+	// the variables of the printed blocks of the function which are not arguments (see ssa.variables).
 	get locals() {
 		if (!this.variables) {
-			this.variables = this.ssa.variables();
+			this.structure();
+			this.variables = this.ssa.variables(this.printedBlocks);
 		}
 		return this.variables;
 	}
@@ -1202,7 +1228,7 @@ function decompileFunction(context, options) {
 			report(options, 'jsdec.il: no function at the current offset, please analyze it first.');
 			return;
 		}
-		graph = rizin.il_graph();
+		graph = rizin.il_graph(null, new ArchRules(rizin.config_string('asm.arch'), rizin.config_int('asm.bits')).sizedPackets);
 		if (!graph || !graph.blocks.length) {
 			report(options, 'jsdec.il: no blocks found, please analyze the function first.');
 			return;

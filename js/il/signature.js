@@ -68,6 +68,7 @@ export default class Signature {
 			return a;
 		});
 		this.sizes = regs;
+		this.rules = rules;
 		// names of the arguments => bits
 		this.names = new Map(this.args.map(a => [a.name, a.bits]));
 	}
@@ -97,14 +98,29 @@ export default class Signature {
 	}
 
 	/**
-	 * The registers of the arguments at the start of the function: [{ name, x, bits }]
+	 * The registers of the arguments at the start of the function: [{ name, x, bits }]. A
+	 * register which the instructions use as its halves (see arch.js pair) sets also them.
 	 */
 	registers() {
-		return this.args.filter(a => a.reg && isType(a.bits) && a.bits <= a.size).map(a => {
-			const x = { op: 'var', name: a.name, kind: 'local', bits: a.bits };
-			const fill = a.is_signed ? { op: 'msb', x: Object.assign({}, x) } : { op: 'b0' };
-			return { name: a.reg, bits: a.size, x: a.bits < a.size ? { op: 'cast', bits: a.size, fill, x } : x };
-		});
+		const b0 = { op: 'b0' };
+		return this.args
+			.filter(a => a.reg && isType(a.bits) && a.bits <= a.size)
+			.flatMap(a => {
+				const x = { op: 'var', name: a.name, kind: 'local', bits: a.bits };
+				const fill = a.is_signed ? { op: 'msb', x: Object.assign({}, x) } : b0;
+				const value = a.bits < a.size ? { op: 'cast', bits: a.size, fill, x } : x;
+				const pair = this.rules.pair(a.reg);
+				const half = pair ? this.sizes.get(pair[0]) : 0;
+				if (!pair || pair.includes(a.reg) || !half) {
+					return [{ name: a.reg, bits: a.size, x: value }];
+				}
+				const high = { op: 'shiftr', fill: b0, x: value, y: { op: 'bitv', bits: 8, value: BigInt(half) } };
+				return [
+					{ name: a.reg, bits: a.size, x: value },
+					{ name: pair[0], bits: half, x: { op: 'cast', bits: half, fill: b0, x: value } },
+					{ name: pair[1], bits: half, x: { op: 'cast', bits: half, fill: b0, x: high } },
+				];
+			});
 	}
 
 	/**
